@@ -189,7 +189,7 @@ person running the host buys; everyone in the room plays free. This keeps the
 
 ## Proposed sequencing → PRDs
 
-1. **PRD-1 SDK v1 contract**: WIT definition, generated TS bindings, ctx capabilities,
+1. **[PRD-1 SDK v1 contract](prd/01-sdk-v1-contract.md)**: WIT definition, generated TS bindings, ctx capabilities,
    destroy, serverNow, protocol version, no Node imports, reserved license fields.
    Implemented first on the *existing Node host*, so games migrate once and early.
 2. **PRD-2 Load harness + good-neighbor budgets**: bot clients, Pi + laptop baselines, the
