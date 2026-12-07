@@ -1,14 +1,16 @@
 import { useSyncExternalStore } from "react";
-import type {
-  ClientMsg,
-  GameManifest,
-  Player,
-  PlayerInfo,
-  RegistryListing,
-  Role,
-  ServerMsg,
-  SessionState,
+import {
+  PROTOCOL_VERSION,
+  type ClientMsg,
+  type GameManifest,
+  type Player,
+  type PlayerInfo,
+  type RegistryListing,
+  type Role,
+  type ServerMsg,
+  type SessionState,
 } from "../src/shared/types.ts";
+import { ClockOffset } from "./clock.ts";
 
 export interface ActiveGame {
   gameId: string;
@@ -30,6 +32,8 @@ export interface ClientState {
   game: ActiveGame | null;
   toast: string | null;
   registry: RegistryState;
+  /** The host speaks a different protocol major: this page must be reloaded. */
+  outdated: boolean;
 }
 
 export interface RegistryState {
@@ -55,6 +59,7 @@ const initial: ClientState = {
   game: null,
   toast: null,
   registry: { open: false, loading: false, query: "", games: [], error: null, status: {} },
+  outdated: false,
 };
 
 const LS = {
@@ -103,6 +108,10 @@ class Store {
   private retryMs = 500;
   private joinIntent: { name?: string; role: Role } | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private clock = new ClockOffset();
+
+  /** The host's clock (epoch ms), corrected for this device's skew. */
+  serverNow = (): number => this.clock.now();
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -134,7 +143,7 @@ class Store {
       this.handle(msg);
     };
     ws.onclose = () => {
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || this.state.outdated) return;
       this.set({ connected: false, joined: false });
       setTimeout(() => this.connect(), this.retryMs);
       this.retryMs = Math.min(5000, this.retryMs * 2);
@@ -143,8 +152,20 @@ class Store {
   }
 
   private handle(msg: ServerMsg): void {
+    if (this.state.outdated) return;
+    if ((msg.type === "session" || msg.type === "game.state") && typeof msg.serverNow === "number") {
+      this.clock.sample(msg.serverNow);
+    }
     switch (msg.type) {
       case "joined":
+        if (msg.protocol !== PROTOCOL_VERSION) {
+          // A page served by an older or newer host would misread messages.
+          // Stop and ask for a reload rather than misbehave.
+          this.joinIntent = null;
+          this.set({ outdated: true, joined: false });
+          this.ws?.close();
+          return;
+        }
         this.set({ joined: true, role: msg.role, self: msg.self });
         if (this.joinIntent) {
           localStorage.setItem(LS.role, msg.role);

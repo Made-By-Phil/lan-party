@@ -25,7 +25,19 @@ export function App({ registry }: { registry: GameRegistry }) {
   }, [client.connected, client.joined]);
 
   let screen;
-  if (!client.joined || !client.session) {
+  if (client.outdated) {
+    screen = (
+      <div className="screen center-screen">
+        <div className="card center">
+          <h3>This page is out of date</h3>
+          <p className="muted">The party host was updated. Reload to rejoin.</p>
+          <button className="primary big" onClick={() => location.reload()}>
+            Reload
+          </button>
+        </div>
+      </div>
+    );
+  } else if (!client.joined || !client.session) {
     screen = <Connect />;
   } else if (client.role === "shared") {
     screen =

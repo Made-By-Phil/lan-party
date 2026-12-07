@@ -28,6 +28,7 @@ export function buildGameApi(client: ClientState, entry: GameRegistryEntry): Gam
     sharedVisualPresent: client.sharedVisualPresent,
     isLead: client.self?.isLead ?? false,
     role: client.role ?? "player",
+    now: store.serverNow,
   };
 }
 
