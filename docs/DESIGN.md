@@ -6,8 +6,11 @@ browser over the local network. Games are drop-in folders. The framework provide
 lobby, identity, teams, cross-game points, voting, and a "shared visual" (the smart TV
 in the room); games provide rules and UI.
 
-This document is the source of truth for architecture and the SDK contract.
-Decisions and their rationale live in [decisions.md](./decisions.md).
+This document is the source of truth for architecture. The game contract itself is
+defined in [`wit/lan-party.wit`](../wit/lan-party.wit) (SDK v1, package
+`lan-party:game@1.0.0`); `src/sdk.ts` is its hand-written TypeScript view, checked
+against it by `tests/wit-drift.test.ts`. Decisions and their rationale live in
+[decisions.md](./decisions.md).
 
 ## Goals and non-goals
 
@@ -19,9 +22,11 @@ Decisions and their rationale live in [decisions.md](./decisions.md).
 - Quick rounds. A game session should be minutes, not hours.
 
 **Non-goals (deliberate limitations)**
-- No security. No auth, no TLS, no sandboxing of game code. This runs on a trusted LAN
-  among people in the same room.
-- No internet play, no matchmaking, no persistence beyond the party session file.
+- No security. No auth, no TLS. Game servers run in a `node:vm` context that fixes
+  their environment (SDK v1), but that is **not a security boundary**: `--trust` still
+  means "this code runs on my machine". Real isolation is PRD-3.
+- No internet play, no matchmaking, no persistence beyond the party session file and
+  each game's own small `ctx.storage`.
 - No replacing complex games. The SDK optimizes for small state machines and small
   real-time sims, not MMOs.
 
@@ -36,8 +41,10 @@ Decisions and their rationale live in [decisions.md](./decisions.md).
 │  │   votes, phase (lobby | in-game)       │
 │  ├─ Game loader: discovers games/,        │
 │  │   bundles them (esbuild), runs the     │
-│  │   active game's server module          │
-│  └─ Session file: .lan-party/session.json │
+│  │   active game's server in a fresh vm   │
+│  │   context per round                    │
+│  ├─ Session file: .lan-party/session.json │
+│  └─ Game storage: .lan-party/storage/     │
 └───────────────────────────────────────────┘
         ▲ ws                ▲ ws
    ┌────┴─────┐        ┌────┴───────────┐
@@ -63,16 +70,21 @@ Decisions and their rationale live in [decisions.md](./decisions.md).
   debounce-written to `.lan-party/session.json` in the working directory. Restarting
   the host resumes the party; clients auto-reconnect. In-flight game rounds are lost —
   rounds are short by design. `--fresh` starts a new session.
+- **Game storage** (`ctx.storage`) is the game's data, not the party's: it lives in
+  `.lan-party/storage/<scope>/<name>.json`, survives `--fresh`, and is wiped only by
+  `lan-party reset-game-data [<id>]`.
 
 ## The stack
 
 - **Node ≥ 20, TypeScript everywhere** — server, SDK, shell, and games.
 - **React** for all client UI (shell and games).
-- **esbuild at host startup** is the only bundler. The host builds one player bundle and
-  one shared-visual bundle, each containing the shell plus every discovered game's
-  client code (single React instance, no dynamic-import machinery). It also bundles each
-  game's server module to `.lan-party/build/` and `import()`s it. Adding a game folder =
-  restart the host. Startup builds take well under a second.
+- **esbuild at host startup** is the only bundler. The host builds one client bundle
+  containing the shell plus every discovered game's client code (single React instance,
+  no dynamic-import machinery). It also bundles each game's server to
+  `.lan-party/build/` as a self-contained IIFE (`platform: "neutral"`, no externals),
+  which each round evaluates in a fresh `node:vm` context (see
+  [The server environment](#the-server-environment)). Adding or changing a game folder
+  triggers a rebuild; clients reload between rounds. Builds take well under a second.
 - **`ws`** for WebSockets. JSON messages. Full-state snapshots, no diffing — LAN
   bandwidth makes this a non-problem at party scale, and it keeps games trivial to
   write.
@@ -87,7 +99,14 @@ npx lan-party [options]
   --games-dir <path>  Games directory (default ./games)
   --no-shared-visual  Never offer the shared-visual role on the connect screen
   --fresh             Ignore any saved session file and start a new party
+                      (game storage is kept)
+
+lan-party validate <path> [--seed <n>] [--quick] [--skip-smoke]
+lan-party reset-game-data [<id>]
 ```
+
+`LAN_PARTY_PACE` (read by the host only) scales games' spectacle pauses through
+`ctx.pace`.
 
 On start it prints the LAN URL (e.g. `http://192.168.1.23:4700`) and a QR code for it.
 
@@ -117,7 +136,7 @@ A game is a folder inside the games directory:
 ```
 games/my-game/
   game.json     manifest
-  server.ts     authoritative game logic (runs on the host, trusted, unsandboxed)
+  server.ts     authoritative game logic (runs on the host in a vm context; trusted)
   client.tsx    player-device UI (React)
   shared.tsx    optional shared-visual UI (React)
   *             anything else the game wants to import (data files, helpers)
@@ -134,9 +153,18 @@ games/my-game/
   "maxPlayers": 8,
   "teams": "none",            // "none" | "optional" | "required"
   "tickRate": 0,              // Hz; 0 = event-driven (turn-based), >0 = host calls tick()
-  "displayMode": "device"     // see below
+  "displayMode": "device",    // see below
+  "engine": "^1.0.0"          // required: SDK contract range
 }
 ```
+
+- `engine` is **required** since v1. A host refuses a game whose range excludes its
+  `ENGINE_VERSION` (a 1.x host refuses `^0.x`: there is no legacy mode).
+- Reserved fields, schema-checked when present and otherwise ignored by a 1.x host:
+  `runtime: "js" | "wasm"` (a 1.x host runs `"js"` only), `publisher: { name, url? }`,
+  `license: { kind: "free" } | { kind: "paid", sku }`.
+- Unknown top-level fields are ignored, so a newer game stays loadable on an older 1.x
+  host.
 
 **`displayMode` is a per-game choice** — the framework never mandates where a game
 renders:
@@ -160,6 +188,7 @@ export default function createGame(ctx: GameContext): GameServer {
     tick(dtMs) { ... },                   // only called if manifest.tickRate > 0
     onPlayerDisconnect(playerId) { ... }, // optional
     onPlayerReconnect(playerId) { ... },  // optional
+    dispose() { ... },                    // optional: timers are already cancelled
     getPublicState() { return ... },      // broadcast to everyone
     getPlayerState(playerId) { return ... }, // optional: private per-player overlay
     getSharedState() { return ... },      // optional: richer state for the shared visual
@@ -175,10 +204,53 @@ export default function createGame(ctx: GameContext): GameServer {
 - `end(results)` — finish the game: `{ pointsByPlayer: Record<playerId, number>,
   summary?: string }`. The lobby adds points into the party ledger and returns everyone
   to the lobby. Guideline: award on a ~0–100 scale per round so games feel comparable.
+- `settings` — values for the knobs `game.json` declares, validated and clamped.
+- `seed` — the seed behind `Math.random` this round, printed in the host log at round
+  start so a round can be reproduced (`lan-party validate --seed <n>`).
+- `pace` — multiplier for spectacle pauses: 1 at a party, small in test harnesses.
+- `storage` — `get/set/delete`, synchronous, JSON values, 256 KB per game.
 
 Rules the host enforces: state must be JSON-serializable; `onAction` payloads arrive
 exactly as the client sent them (validate everything); after `end()` the instance is
 discarded.
+
+### The server environment
+
+Each round evaluates the game's bundle in a **fresh `node:vm` context** that holds only
+JavaScript's own built-ins plus a few standard globals wired to the host
+(`src/server/sandbox.ts`):
+
+| Global | Backed by (WIT `host`) | Behaviour |
+|---|---|---|
+| `Date.now()`, `new Date()` | `now` | host epoch-ms, the clock behind `serverNow` |
+| `performance.now()` | `monotonic` | ms since the round started |
+| `Math.random()` | `random` | seeded per round (`ctx.seed`) |
+| `setTimeout`/`setInterval`/`clear*` | `set-timer`/`clear-timer` | owned by the round |
+| `console.*` | `log` | printed as `[game scope/name] …` |
+| `structuredClone` | (in-context) | deep copy |
+
+- **Time is frozen per host→game call.** Every call into the game (`createGame`,
+  `onAction`, `tick`, a timer callback, `onPlayer*`, the state getters) sees one
+  `Date.now()`/`performance.now()` for its whole duration. Same seed + same inputs at
+  the same times ⇒ same states.
+- **The host owns every timer.** The runner keeps a per-round table; all of them, and
+  the tick loop, are cancelled on every end path (natural end, admin force-end, host
+  shutdown, the round ending after a hot reload) **before** `dispose()` is called, and
+  anything `dispose()` arms is cancelled too. After a timer callback the host
+  broadcasts if the game called `ctx.update()` or its public state changed.
+- **Absent:** `process`, `require`, `module`, `Buffer`, `global`, `fetch`,
+  `WebSocket`, `XMLHttpRequest`, `setImmediate` and the like. A static reference
+  fails the build with the global's name; a computed one throws an error naming it.
+  Imports of Node built-ins or packages fail the build naming the import; a game may
+  import only its own files (code, JSON, text) and `lan-party/sdk` types.
+- Everything crossing the boundary is a primitive or JSON text, as in the WIT. Actions,
+  settings and the roster are parsed inside the context, so a game never sees objects
+  from the host's realm.
+- `lan-party validate` runs the game through this same runner on a fake clock: junk
+  input, a stretch of game time, a **determinism** replay (two runs, same seed, same
+  schedule, identical public states) and a **release** check (no host timer left after
+  the round ends).
+- This fixes the environment; it does **not** contain hostile code. See non-goals.
 
 ### client.tsx / shared.tsx contract
 
@@ -186,10 +258,11 @@ discarded.
 import type { GameClientProps } from "lan-party/sdk";
 
 export default function MyGameClient({ game }: GameClientProps) {
-  const { state, you, self, players, teams, send, sharedVisualPresent, isLead } = game;
+  const { state, you, self, players, teams, send, sharedVisualPresent, isLead, now } = game;
   // state  = getPublicState() (+ getSharedState() merged in on the shared visual)
   // you    = getPlayerState(self.id)  (undefined on the shared visual)
   // send(action) → server onAction   (no-op on the shared visual)
+  // now()  = the host's clock from this device: countdowns are deadline - now()
   return <button onClick={() => send({ type: "hit" })}>Hit</button>;
 }
 ```
@@ -205,9 +278,20 @@ Client → host: `join {token, name, role}`, `lobby.rename`, `lobby.vote {gameId
 `lobby.joinTeam {teamId}`, `lobby.admin {op, ...}` (lead/shared only: kick,
 adjustPoints, teams CRUD, autoBalance, startGame, endGame), `game.action {action}`.
 
-Host → client: `joined {self, role}`, `session {session, catalog, sharedVisualPresent}`
-(broadcast on any lobby/roster change), `game.state {gameId, state, you}`,
-`game.over {results, session}`, `error {message}`.
+Host → client: `joined {self, role, protocol}`,
+`session {session, catalog, sharedVisualPresent, sharedVisualAllowed, serverNow}`
+(broadcast on any lobby/roster change), `game.state {gameId, state, you?, seated,
+serverNow}`, `game.over {results}`, `reload`, `registry.*`, `error {message, code?}`.
+
+- **Versioned.** `joined.protocol` is the protocol major (`PROTOCOL_VERSION`, now 1). A
+  shell built for a different major stops and shows "this page is out of date, reload".
+- **Clock.** `serverNow` is host epoch-ms at send time. The shell keeps a smoothed
+  offset (the least-delayed recent sample, eased; resynced on a device clock jump) and
+  exposes the host's clock to games as `game.now()`.
+- **Broadcast once.** A broadcast reads `getPublicState()` (and, with a shared visual,
+  `getSharedState()`) once, serializes each once, and splices the per-player `you` in
+  per connection. "Public state is read once per broadcast" is a contract guarantee
+  that games may rely on and any future host must keep.
 
 The shell handles reconnection with exponential backoff and re-`join`s with its stored
 token.
@@ -227,10 +311,12 @@ Further game ideas are tracked in [BACKLOG.md](../BACKLOG.md).
 ```
 src/
   cli.ts             argument parsing → startServer()
-  server/            http, ws, session, game loader/builder, qr
+  server/            http, ws, session, game loader/builder, qr,
+                     sandbox (the v1 vm environment), runner, scheduler, storage
   shared/types.ts    protocol + SDK types (imported by server, shell, and games)
   sdk.ts             public SDK surface re-exported for game authors
+wit/lan-party.wit    the canonical game contract (SDK v1)
 shell/               React apps: player.tsx, shared.tsx, connection + game host views
 games/               installed games (empty on a fresh install)
-docs/                DESIGN.md, decisions.md
+docs/                DESIGN.md, decisions.md, writing-a-game.md, migrating-to-v1.md
 ```

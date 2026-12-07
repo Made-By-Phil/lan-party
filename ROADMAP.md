@@ -102,22 +102,18 @@ Documentation gaps:
   games).
 - `docs/writing-a-game.md` documents the testing recipe but the repo has no
   `lan-party new` scaffold or test harness helper to hand authors a starting point.
-- No documented versioning/compat story for `game.json` (what happens when the SDK
-  adds fields — currently: unknown fields ignored, missing fields defaulted, but
-  that's convention, not contract).
+- ~~No documented versioning/compat story for `game.json`~~ — resolved by SDK v1:
+  `engine` is required, unknown top-level fields are ignored as a written rule, and
+  `runtime`/`publisher`/`license` are reserved (DESIGN.md, game.json).
 - No worked example of a per-round placement scoring scheme in the guide (the
   0–100 guideline is stated; the cold-context agent wanted a model to copy).
 
 Implementation gaps (SDK/framework):
 
-- **No `onDestroy` lifecycle hook**: on admin force-end, a game's pending
-  `setTimeout`s fire against a discarded instance. Harmless today (update/end are
-  no-op'd, throws swallowed) but it's a leak and a footgun for games that touch
-  external resources. Add `destroy?()` to `GameServer`.
-- **Client clock skew**: countdown deadlines are host epoch-ms; a phone with a
-  skewed clock renders wrong countdowns. Fix: include `serverNow` in each
-  `game.state`/`session` message, let the shell maintain an offset and expose
-  `game.now()` in the client SDK.
+- ~~**No `onDestroy` lifecycle hook**~~ — resolved by SDK v1: the host owns every
+  game timer and cancels them all when a round ends by any path, before `dispose()`.
+- ~~**Client clock skew**~~ — resolved by SDK v1: `serverNow` on `session` and
+  `game.state`, a smoothed offset in the shell, and `game.now()` in the client SDK.
 - **No late-join opt-in**: seated rosters are frozen; games like Trivia could
   happily absorb mid-round joiners. Sketch: manifest `lateJoin: true` +
   `onPlayerJoin` callback.

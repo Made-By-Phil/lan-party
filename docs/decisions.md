@@ -412,3 +412,87 @@ PRD sequence live in [next-evolution.md](next-evolution.md).
     never need accounts. One-time purchase first, verified offline with a signed license
     token. The token format reserves `expires` so subscriptions remain possible later.
     `license`/`publisher` fields are reserved in `game.json` and the tap index now.
+
+## SDK v1 host implementation (2026-12-07)
+
+Choices made while building [PRD-1](prd/01-sdk-v1-contract.md) on the Node host that
+the PRD left open.
+
+71. **Forbidden globals are caught at build time with esbuild `define`, and at run
+    time with throwing getters.** Every free reference to `process`, `require`,
+    `Buffer`, `fetch`, … (and `globalThis.X`) is rewritten to a marker, and a bundle
+    containing a marker is refused with the global's name. `define` only touches free
+    identifiers, so a local variable called `process` or the word in a string is not a
+    false positive, and a reference on a path no test reaches is still caught. A
+    computed access (`globalThis[name]`) hits a getter that throws an error naming it.
+    The getters need the context created with `vm.constants.DONT_CONTEXTIFY` (Node
+    22.8+): a contextified global's interceptors skip accessors, and the global reads
+    as plain `undefined`. Older Nodes fall back to that, with the build check intact.
+
+72. **Only primitives and JSON text cross the vm boundary.** The prelude receives a
+    table of host functions (the WIT `host` interface) and returns an adapter (the WIT
+    `game` interface). Actions, settings, the roster and stored values are parsed
+    *inside* the context, so games never hold host-realm objects (`instanceof Array`
+    stays true), and state comes back already serialized. Timer callbacks stay inside
+    the context; the host holds only ids, mirroring `set-timer`/`on-timer`.
+
+73. **"Frozen per call" covers every call into the game**, including bundle
+    evaluation and the state getters, not only the callbacks the PRD lists. Nested calls
+    (a getter during `ctx.end` inside `onAction`) share the outer call's time. Code
+    running outside any call (a promise continuation) sees live host time.
+
+74. **`ctx.update()` no longer broadcasts mid-call.** It sets a flag, and the runner
+    broadcasts once when the call returns. After actions and ticks the host broadcasts
+    anyway; after a timer callback it broadcasts if the game asked *or* the serialized
+    public state differs from the last snapshot, which is how "followed by a broadcast
+    if state changed" is implemented without diffing private state.
+
+75. **One snapshot per broadcast, cached until the game next runs mutating code.** The
+    adapter reads `getPublicState()` once and, when a shared visual is connected,
+    merges `getSharedState()` over the same object; the hub splices those strings into
+    each connection's message and reads only `getPlayerState` per player. A connection
+    that joins mid-round reuses the cached snapshot.
+
+76. **`validate` keeps its child process but runs the host's own runner.** The child
+    exists only so an infinite loop can be killed by a timeout. Inside it, the game runs
+    through `GameRunner` on a `FakeScheduler`; the determinism check plays the scripted
+    round twice in fresh contexts with the same seed and compares public state step by
+    step; the release check counts live host timers after a force-end. A game that never
+    clears its timers now **passes**: in v1 releasing them is the host's job, so the old
+    "did not exit" failure is gone. The seed is random per run and printed;
+    `--seed <n>` fixes it.
+
+77. **`runtime: "wasm"` is refused by a 1.x host,** rather than ignored like the other
+    reserved fields: a 1.x host cannot run it, and loading the game anyway would fail
+    later with a worse message.
+
+78. **The WIT drift test parses the WIT itself instead of running `jco types`.** jco
+    and its Wasm toolchain are ~340 MB, out of proportion for a dev dependency of this
+    host. The test reads function names, parameters and records from
+    `wit/lan-party.wit` and checks them against `src/sdk.ts` (through the TypeScript
+    compiler API) and against the sandbox's adapter and host-backed globals.
+    `npm run wit:types` runs jco on demand. The WIT also carries a `types` interface
+    whose records document the JSON shapes (`game-context`, `game-results`, …); they
+    are not in signatures, so every language can stay on plain JSON.
+
+79. **Game storage quota is the size of the stored document,** measured as the JSON
+    the store would write. Writes are atomic (temp file + rename) and debounced 500 ms;
+    a corrupt file is set aside as `.corrupt` rather than blocking the game. A host
+    with no data directory (tests) keeps storage in memory for its lifetime, and
+    `validate` gives each run a fresh empty store so both determinism runs start
+    equal.
+
+80. **The client clock offset is the best of the last 16 samples, eased.** Each
+    `serverNow` is the true offset minus that message's flight time, so the maximum is
+    the least-delayed estimate; moving a quarter of the way toward it per message keeps
+    countdowns from jittering. A sample more than 2 s off the current offset is a device
+    clock change and resyncs immediately.
+
+81. **A missing `protocol` counts as a mismatch.** A shell from this release talking to
+    a 0.x host (no `protocol` in `joined`) shows the reload screen too, and stops
+    reconnecting until reloaded.
+
+82. **A computed `import()` is refused with Node's own message.** Without a module
+    loader Node rejects any dynamic import from a vm script, so nothing outside the
+    bundle loads; a custom message would need `--experimental-vm-modules`. Static
+    imports, the only kind esbuild can see, get the named build error.

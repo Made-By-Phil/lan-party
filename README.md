@@ -75,13 +75,15 @@ npx lan-party validate ./my-game             does it build, run, and let go?
 ```
 
 Games install into `./games` and are validated before they land: the manifest and
-engine range are checked, the game is built, and its server is run in a child
-process to confirm it survives junk input and releases the event loop afterwards.
-A game that fails any of that is never placed.
+engine range are checked, the game is built for the SDK v1 environment (no Node
+built-ins, no `process`), and its server is run through the host's own runner to
+confirm it survives junk input, replays deterministically, and leaves no timers
+behind. A game that fails any of that is never placed.
 
-**`--trust` is not a formality.** A game's `server.ts` runs in the host process with
-full access to your files and network, so anything outside the curated registry
-requires you to say so explicitly. Local paths don't — you could copy the folder into
+**`--trust` is not a formality.** A game's `server.ts` runs in a `node:vm` context
+that fixes its environment, but that is not a security boundary: treat it as running
+on your machine with access to your files and network. Anything outside the curated
+registry requires you to say so explicitly. Local paths don't — you could copy the folder into
 `games/` yourself, which runs it just the same.
 
 ## Writing a game
@@ -98,7 +100,8 @@ The short version — a game is a folder:
 ```
 games/my-game/
   game.json    { id, name, description, minPlayers, maxPlayers,
-                 teams: "none"|"optional"|"required", tickRate, displayMode }
+                 teams: "none"|"optional"|"required", tickRate, displayMode,
+                 engine: "^1.0.0" }
   server.ts    default-exports createGame(ctx) — authoritative rules on the host
   client.tsx   default-exports a React component — the player's device
   shared.tsx   optional — the shared screen (required for displayMode "shared-arena")
@@ -108,7 +111,9 @@ The server module receives actions (`onAction`), optionally a `tick(dt)` at
 `tickRate` Hz, and exposes state via `getPublicState` / `getPlayerState` /
 `getSharedState`. It reports scores with `ctx.end({ pointsByPlayer })`, which feeds
 the party ledger. Clients get `{ state, you, send, players, teams,
-sharedVisualPresent, ... }` and just render. Types come from `lan-party/sdk`.
+sharedVisualPresent, now, ... }` and just render. Types come from `lan-party/sdk`;
+the contract itself is [wit/lan-party.wit](wit/lan-party.wit). Upgrading a 0.x game:
+[docs/migrating-to-v1.md](docs/migrating-to-v1.md).
 
 Drop the folder into `games/` and a running host picks it up and reloads everyone —
 no restart, and never mid-round. The
