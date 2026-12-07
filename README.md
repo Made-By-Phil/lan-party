@@ -124,7 +124,7 @@ architecture is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ```
 npm install
-npm run dev         # run the host from source (Node ≥ 20... 22.6+/25 for raw .ts)
+npm run dev         # run the host from source (Node ≥ 22.8: raw .ts and the game sandbox both need it)
 npm test            # vitest: session + protocol integration tests
 npm run typecheck
 npm run build       # bundle the CLI to dist/ for publishing

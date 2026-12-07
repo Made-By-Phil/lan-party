@@ -147,6 +147,9 @@ export interface GameClientApi {
   /**
    * The host's clock (epoch ms) as seen from this device, corrected for the
    * device's clock skew. Render countdowns as `deadline - game.now()`.
+   *
+   * Guaranteed to be a stable reference for the life of the page: it needs no
+   * `this`, can be passed down as a prop or stored, and is safe in effect deps.
    */
   now(): number;
 }

@@ -25,7 +25,7 @@
     "wit:types": "npx -y @bytecodealliance/jco@1 types wit/lan-party.wit -o .lan-party/wit-types"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.8"
   },
   "dependencies": {
     "esbuild": "^0.25.0",
