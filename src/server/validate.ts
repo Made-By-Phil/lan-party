@@ -27,6 +27,16 @@ export const perClientBytesPerSecond = (bytes: number, tickRate: number): number
 const OK = "__LP_SMOKE_OK__";
 
 /**
+ * The determinism check's comparison: the first step at which two runs of the
+ * same scripted round produced different public state, or -1 if none did.
+ */
+export function firstDivergence(a: readonly string[], b: readonly string[]): number {
+  const n = Math.max(a.length, b.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return i;
+  return -1;
+}
+
+/**
  * Run a built game server in a child process and check it behaves.
  *
  * The child runs the game through the host's own GameRunner and sandbox, on a

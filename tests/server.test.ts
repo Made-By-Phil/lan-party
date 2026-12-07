@@ -202,6 +202,69 @@ describe("protocol", () => {
   });
 });
 
+describe("wire protocol v1", () => {
+  it("announces protocol 1 on join and stamps session snapshots with serverNow", async () => {
+    const a = await new TestClient().connect(server.port);
+    const before = Date.now();
+    a.send({ type: "join", token: "tok-proto", name: "Pat", role: "player" });
+    const joined = (await a.expectMsg((m) => m.type === "joined")) as any;
+    expect(joined.protocol).toBe(1);
+    const session = (await a.expectMsg((m) => m.type === "session")) as any;
+    expect(typeof session.serverNow).toBe("number");
+    expect(Math.abs(session.serverNow - before)).toBeLessThan(5000);
+    a.close();
+  });
+
+  it("reads public state once per broadcast and sends every client the same snapshot", async () => {
+    const players = await Promise.all(
+      ["p1", "p2", "p3"].map(async (t) => {
+        const c = await new TestClient().connect(server.port);
+        c.send({ type: "join", token: `tok-${t}`, name: t, role: "player" });
+        await c.expectMsg((m) => m.type === "joined");
+        return c;
+      }),
+    );
+    const tv = await new TestClient().connect(server.port);
+    tv.send({ type: "join", token: "tv", role: "shared" });
+    await tv.expectMsg((m) => m.type === "joined");
+    const all = [...players, tv];
+
+    players[0]!.send({ type: "lobby.admin", admin: { op: "startGame", gameId: "test/alpha" } });
+    for (const c of all) await c.expectMsg((m) => m.type === "game.state");
+
+    players[1]!.send({ type: "game.action", action: { type: "click" } });
+    const after = await Promise.all(
+      all.map(
+        (c) =>
+          c.expectMsg((m) => m.type === "game.state" && (m.state as any).clicks === 1) as Promise<any>,
+      ),
+    );
+    // alpha counts its getPublicState() calls: one read served all four.
+    const reads = new Set(after.map((m) => m.state.reads));
+    expect(reads.size).toBe(1);
+    for (const m of after) expect(typeof m.serverNow).toBe("number");
+
+    players[0]!.send({ type: "lobby.admin", admin: { op: "endGame" } });
+    await players[0]!.expectMsg((m) => m.type === "game.over");
+    for (const c of all) c.close();
+  });
+
+  it("releases every game timer when a round ends", async () => {
+    const { liveGameTimers } = await import("../src/server/sandbox.ts");
+    const a = await new TestClient().connect(server.port);
+    a.send({ type: "join", token: "tok-a", name: "Ana", role: "player" });
+    await a.expectMsg((m) => m.type === "joined");
+    // beta keeps an interval it never clears.
+    a.send({ type: "lobby.admin", admin: { op: "startGame", gameId: "test/beta" } });
+    await a.expectMsg((m) => m.type === "game.state");
+    expect(liveGameTimers()).toBeGreaterThan(0);
+    a.send({ type: "lobby.admin", admin: { op: "endGame" } });
+    await a.expectMsg((m) => m.type === "game.over");
+    expect(liveGameTimers()).toBe(0);
+    a.close();
+  });
+});
+
 describe("client error reporting", () => {
   it("logs a client error to the host console, even before joining", async () => {
     const errs: string[] = [];

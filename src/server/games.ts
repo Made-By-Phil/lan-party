@@ -326,11 +326,26 @@ export async function buildServerBundle(entry: string, outfile: string): Promise
     define: forbiddenDefines,
     outfile,
     write: false,
+    metafile: true,
   });
   const js = result.outputFiles.find((f) => f.path.endsWith(".js"));
   if (!js) throw new Error("server build produced no output");
   const used = [...new Set([...js.text.matchAll(FORBIDDEN_USE)].map((m) => m[1]!))];
-  if (used.length > 0) throw new Error(used.map(forbiddenMessage).join(" "));
+  if (used.length > 0) {
+    // The marker is exact; which file it came from is only a hint for the
+    // author, so a plain word search over the inputs is good enough.
+    const where = (name: string): string => {
+      const files = Object.keys(result.metafile.inputs).filter((f) => {
+        try {
+          return new RegExp(`\\b${name}\\b`).test(readFileSync(f, "utf8"));
+        } catch {
+          return false;
+        }
+      });
+      return files.length ? ` (in ${files.join(", ")})` : "";
+    };
+    throw new Error(used.map((name) => forbiddenMessage(name) + where(name)).join(" "));
+  }
   mkdirSync(dirname(outfile), { recursive: true });
   for (const f of result.outputFiles) writeFileSync(f.path, f.contents);
 }

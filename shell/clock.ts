@@ -20,15 +20,15 @@ export class ClockOffset {
   sample(serverNow: number, localNow: number = Date.now()): void {
     if (!Number.isFinite(serverNow)) return;
     const s = serverNow - localNow;
+    if (this.offset === null || Math.abs(s - this.offset) > JUMP_MS) {
+      this.samples = [s];
+      this.offset = s;
+      return;
+    }
     this.samples.push(s);
     if (this.samples.length > WINDOW) this.samples.shift();
     const best = Math.max(...this.samples);
-    if (this.offset === null || Math.abs(best - this.offset) > JUMP_MS) {
-      this.samples = [s];
-      this.offset = s;
-    } else {
-      this.offset += (best - this.offset) * EASE;
-    }
+    this.offset += (best - this.offset) * EASE;
   }
 
   /** Host-minus-device milliseconds. 0 until the first sample. */

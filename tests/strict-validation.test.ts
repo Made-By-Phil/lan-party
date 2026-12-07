@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { settingExtremes, validateGameDir } from "../src/install/install.ts";
 import { packageRoot } from "../src/server/paths.ts";
 import { typecheckGame } from "../src/server/typecheck.ts";
+import { firstDivergence } from "../src/server/validate.ts";
 import type { SettingSpec } from "../src/shared/types.ts";
 
 const shellDir = join(packageRoot(), "shell");
@@ -187,4 +188,69 @@ describe("validateGameDir (thorough)", () => {
     });
     expect(warnings.join(" ")).not.toMatch(/public state/);
   }, 60_000);
+});
+
+describe("validate in the v1 environment", () => {
+  const rejected = (name: string) => join(packageRoot(), "tests/fixtures/rejected", name);
+
+  it("rejects a game that uses process, naming the global", async () => {
+    await expect(validateGameDir(rejected("uses-process"), shellDir, { skipSmoke: true })).rejects.toThrow(
+      /`process` is not available to game servers/,
+    );
+  });
+
+  it("rejects a game that imports node:fs, naming the import", async () => {
+    await expect(validateGameDir(rejected("imports-node-fs"), shellDir, { skipSmoke: true })).rejects.toThrow(
+      /imports "node:fs" — Node built-ins are not available/,
+    );
+  });
+
+  it("passes the fixture games, which are v1", async () => {
+    for (const id of ["alpha", "beta"]) {
+      const dir = join(packageRoot(), "tests/fixtures/games", id);
+      await expect(validateGameDir(dir, shellDir, { thorough: true }), id).resolves.toBeTruthy();
+    }
+  }, 60_000);
+
+  it("finds a game that leans on every host-backed global deterministic", async () => {
+    // Clocks, seeded randomness, timers and ticks: every one of these would make
+    // two runs differ if the host did not control it.
+    const dir = game(
+      {
+        "server.ts": `import type { GameContext, GameServer } from "lan-party/sdk";
+          export default function create(ctx: GameContext): GameServer {
+            const log: number[] = [Date.now() % 100000, Math.floor(Math.random() * 1e6)];
+            const t = setInterval(() => log.push(Math.floor(performance.now()), Math.floor(Math.random() * 100)), 330);
+            setTimeout(() => clearInterval(t), 4000);
+            return {
+              onAction() { log.push(new Date().getTime() % 1000); },
+              tick(dt) { if (Math.random() < 0.2) log.push(Math.round(dt)); },
+              getPublicState() { return { log: log.slice(-30) }; },
+            };
+          }`,
+      },
+      { tickRate: 10 },
+    );
+    const a = await validateGameDir(dir, shellDir, { seed: 1234 });
+    expect(a.seed).toBe(1234);
+  }, 60_000);
+
+  it("reports the seed it used, and reproduces a failure with --seed", async () => {
+    // Fails only for some seeds: the seed in the message is what makes it fixable.
+    const dir = game({
+      "server.ts": `import type { GameContext, GameServer } from "lan-party/sdk";
+        export default function create(ctx: GameContext): GameServer {
+          if (ctx.seed % 2 === 1) throw new Error("odd seed " + ctx.seed);
+          return { onAction() {}, getPublicState() { return { seed: ctx.seed }; } };
+        }`,
+    });
+    await expect(validateGameDir(dir, shellDir, { seed: 7 })).rejects.toThrow(/\(seed 7\).*odd seed 7/);
+    await expect(validateGameDir(dir, shellDir, { seed: 8 })).resolves.toMatchObject({ seed: 8 });
+  }, 60_000);
+
+  it("compares runs step by step for the determinism check", () => {
+    expect(firstDivergence(["a", "b"], ["a", "b"])).toBe(-1);
+    expect(firstDivergence(["a", "b"], ["a", "c"])).toBe(1);
+    expect(firstDivergence(["a"], ["a", "b"])).toBe(1);
+  });
 });

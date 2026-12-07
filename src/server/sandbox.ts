@@ -434,12 +434,11 @@ export class GameSandbox {
   /** Evaluate the built bundle (an IIFE assigning `__lpGame`). */
   load(code: string, filename: string): void {
     this.call(() => {
-      const script = new vm.Script(code, {
-        filename,
-        importModuleDynamically: ((specifier: string) => {
-          throw new Error(`import("${specifier}") is not available to game servers (lan-party SDK v1)`);
-        }) as never,
-      });
+      // No importModuleDynamically: with no loader, Node rejects any import()
+      // that survived bundling (a computed specifier), so nothing outside the
+      // bundle can be loaded. A custom message would need
+      // --experimental-vm-modules, so the rejection keeps Node's wording.
+      const script = new vm.Script(code, { filename });
       script.runInContext(this.context);
     });
     this.module = (this.context as Record<string, unknown>).__lpGame;

@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { ENGINE_VERSION, satisfiesEngine } from "../src/engine.ts";
+import { loadGameDef } from "../src/server/games.ts";
 import { packageRoot } from "../src/server/paths.ts";
 
 describe("ENGINE_VERSION", () => {
@@ -17,6 +19,74 @@ describe("ENGINE_VERSION", () => {
       expect(m.engine, `${id} must declare an engine range`).toBeTruthy();
       expect(satisfiesEngine(m.engine), `${id} must accept the current engine`).toBe(true);
     }
+  });
+});
+
+describe("engine 1.0", () => {
+  it("is 1.0.0: SDK v1", () => {
+    expect(ENGINE_VERSION).toBe("1.0.0");
+  });
+
+  it("accepts v1 ranges and refuses 0.x games — there is no legacy mode", () => {
+    expect(satisfiesEngine("^1.0.0")).toBe(true);
+    expect(satisfiesEngine("~1.0.0")).toBe(true);
+    expect(satisfiesEngine("1.x")).toBe(true);
+    expect(satisfiesEngine(">=1.0.0")).toBe(true);
+    expect(satisfiesEngine("^0.1.0")).toBe(false);
+    expect(satisfiesEngine("0.1.x")).toBe(false);
+    expect(satisfiesEngine("^2.0.0")).toBe(false);
+    // A later 1.x host still runs a game written for 1.0.
+    expect(satisfiesEngine("^1.0.0", "1.7.2")).toBe(true);
+    expect(satisfiesEngine("^1.0.0", "2.0.0")).toBe(false);
+  });
+});
+
+describe("manifest v1", () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+  const load = (extra: Record<string, unknown>, drop: string[] = []) => {
+    const dir = mkdtempSync(join(tmpdir(), "lp-manifest-"));
+    dirs.push(dir);
+    const m: Record<string, unknown> = { id: "t/m", name: "M", engine: "^1.0.0", ...extra };
+    for (const k of drop) delete m[k];
+    writeFileSync(join(dir, "game.json"), JSON.stringify(m));
+    writeFileSync(join(dir, "server.ts"), "export default () => ({});");
+    writeFileSync(join(dir, "client.tsx"), "export default () => null;");
+    return loadGameDef(dir).manifest;
+  };
+
+  it("requires engine", () => {
+    expect(() => load({}, ["engine"])).toThrow(/needs an "engine" range/);
+    expect(() => load({ engine: "  " })).toThrow(/needs an "engine" range/);
+  });
+
+  it("accepts and keeps the reserved fields when they are well-formed", () => {
+    const m = load({
+      runtime: "js",
+      publisher: { name: "Phil", url: "https://example.com" },
+      license: { kind: "paid", sku: "chess-pro" },
+    });
+    expect(m.runtime).toBe("js");
+    expect(m.publisher).toEqual({ name: "Phil", url: "https://example.com" });
+    expect(m.license).toEqual({ kind: "paid", sku: "chess-pro" });
+    expect(load({ license: { kind: "free" } }).license).toEqual({ kind: "free" });
+  });
+
+  it("schema-checks the reserved fields when present", () => {
+    expect(() => load({ runtime: "python" })).toThrow(/"runtime" must be "js" or "wasm"/);
+    expect(() => load({ runtime: "wasm" })).toThrow(/need a newer host/);
+    expect(() => load({ publisher: "Phil" })).toThrow(/"publisher" must be/);
+    expect(() => load({ publisher: { name: "Phil", url: "ftp://x" } })).toThrow(/publisher\.url/);
+    expect(() => load({ license: { kind: "paid" } })).toThrow(/"license" must be/);
+    expect(() => load({ license: "MIT" })).toThrow(/"license" must be/);
+  });
+
+  it("ignores unknown top-level fields", () => {
+    const m = load({ futureThing: { anything: true } });
+    expect((m as unknown as Record<string, unknown>).futureThing).toBeUndefined();
+    expect(m.runtime).toBeUndefined();
   });
 });
 

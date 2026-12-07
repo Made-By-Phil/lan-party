@@ -1,0 +1,11 @@
+{
+  "id": "test/uses-process",
+  "name": "Uses process",
+  "description": "Rejected fixture: touches process, which SDK v1 game servers do not have.",
+  "minPlayers": 1,
+  "maxPlayers": 4,
+  "teams": "none",
+  "tickRate": 0,
+  "displayMode": "device",
+  "engine": "^1.0.0"
+}

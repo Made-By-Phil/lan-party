@@ -17,6 +17,7 @@ import { GameRunner } from "./runner.ts";
 import { liveGameTimers } from "./sandbox.ts";
 import { FakeScheduler } from "./scheduler.ts";
 import { MemoryStorage } from "./storage.ts";
+import { firstDivergence } from "./validate.ts";
 
 const OK = "__LP_SMOKE_OK__";
 
@@ -175,14 +176,12 @@ function play(): Played {
 try {
   const a = play();
   const b = play();
-  const n = Math.max(a.states.length, b.states.length);
-  for (let i = 0; i < n; i++) {
-    if (a.states[i] !== b.states[i]) {
-      fail(
-        `not deterministic: public state differs between two identical runs at step ${i} (seed ${cfg.seed}). ` +
-          "Something reads time or randomness the host does not control.",
-      );
-    }
+  const step = firstDivergence(a.states, b.states);
+  if (step >= 0) {
+    fail(
+      `not deterministic: public state differs between two identical runs at step ${step} (seed ${cfg.seed}). ` +
+        "Something reads time or randomness the host does not control.",
+    );
   }
   process.stdout.write(`${OK}${JSON.stringify({ snapshotBytes: a.snapshotBytes })}`, () =>
     process.exit(0),

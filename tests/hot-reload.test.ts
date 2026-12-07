@@ -1,9 +1,11 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { afterEach, describe, expect, it } from "vitest";
-import { startServer, type RunningServer } from "../src/server/index.ts";
+import { paceFromEnv, startServer, type RunningServer } from "../src/server/index.ts";
+import { liveGameTimers } from "../src/server/sandbox.ts";
+import { resetGameData } from "../src/server/storage.ts";
 import { packageRoot } from "../src/server/paths.ts";
 import type { ClientMsg, ServerMsg } from "../src/shared/types.ts";
 
@@ -143,4 +145,80 @@ describe("rebuild and reload", () => {
     expect(a.lastCatalog()).not.toContain("x/broken");
     a.close();
   }, 30_000);
+
+  it("clears the old round's timers when a reload lands", async () => {
+    const s = await party();
+    const a = await new Client().connect(s.port);
+    a.send({ type: "join", token: "tok-a", name: "Ana", role: "player" });
+    await settle();
+    // beta holds an interval it never clears.
+    a.send({ type: "lobby.admin", admin: { op: "startGame", gameId: "test/beta" } });
+    await settle(400);
+    expect(liveGameTimers()).toBeGreaterThan(0);
+
+    dropGame("dropped/arena");
+    await s.rebuild();
+    a.send({ type: "lobby.admin", admin: { op: "endGame" } });
+    await settle(500);
+    expect(a.got("reload")).toBe(true);
+    expect(s.hub.runner).toBeNull();
+    expect(liveGameTimers()).toBe(0);
+    a.close();
+  }, 30_000);
+});
+
+describe("game storage and pace", () => {
+  /** Start a round of beta, return its first public state, then end it. */
+  async function playBeta(s: RunningServer): Promise<any> {
+    const a = await new Client().connect(s.port);
+    a.send({ type: "join", token: "tok-a", name: "Ana", role: "player" });
+    await settle();
+    a.send({ type: "lobby.admin", admin: { op: "startGame", gameId: "test/beta" } });
+    await settle(400);
+    const state = (a.msgs.find((m) => m.type === "game.state") as any)?.state;
+    a.send({ type: "lobby.admin", admin: { op: "endGame" } });
+    await settle(300);
+    a.close();
+    return state;
+  }
+
+  it("keeps ctx.storage across restarts, even with --fresh, until reset-game-data", async () => {
+    const s = await party();
+    expect((await playBeta(s)).round).toBe(1);
+    expect(existsSync(join(dir, ".lan-party/storage/test/beta.json"))).toBe(true);
+    await s.close();
+
+    // --fresh wipes the party, not the games' own data.
+    server = await startServer({
+      port: 0, gamesDir: join(dir, "games"), allowShared: true, fresh: true,
+      cwd: dir, quiet: true, watch: false,
+    });
+    expect((await playBeta(server)).round).toBe(2);
+    await server.close();
+
+    expect(resetGameData(join(dir, ".lan-party/storage"), "test/beta")).toEqual(["test/beta"]);
+    server = await startServer({
+      port: 0, gamesDir: join(dir, "games"), allowShared: true, fresh: true,
+      cwd: dir, quiet: true, watch: false,
+    });
+    expect((await playBeta(server)).round).toBe(1);
+  }, 30_000);
+
+  it("hands games ctx.pace from the host config, and a logged-style seed", async () => {
+    await party();
+    await server!.close();
+    server = await startServer({
+      port: 0, gamesDir: join(dir, "games"), allowShared: true, fresh: true,
+      cwd: dir, quiet: true, watch: false, pace: 0.05,
+    });
+    const state = await playBeta(server);
+    expect(state.pace).toBe(0.05);
+    expect(Number.isInteger(state.seed)).toBe(true);
+  }, 30_000);
+
+  it("reads LAN_PARTY_PACE on the host only", () => {
+    expect(paceFromEnv({ LAN_PARTY_PACE: "0.1" })).toBe(0.1);
+    expect(paceFromEnv({})).toBe(1);
+    expect(paceFromEnv({ LAN_PARTY_PACE: "fast" })).toBe(1);
+  });
 });

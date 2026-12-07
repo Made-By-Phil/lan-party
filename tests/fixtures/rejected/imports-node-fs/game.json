@@ -1,0 +1,11 @@
+{
+  "id": "test/imports-node-fs",
+  "name": "Imports node:fs",
+  "description": "Rejected fixture: imports a Node built-in, which SDK v1 game servers cannot.",
+  "minPlayers": 1,
+  "maxPlayers": 4,
+  "teams": "none",
+  "tickRate": 0,
+  "displayMode": "device",
+  "engine": "^1.0.0"
+}
