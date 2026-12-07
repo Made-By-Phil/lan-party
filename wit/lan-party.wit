@@ -1,0 +1,139 @@
+/// The LAN Party game contract, SDK v1 (PRD-1).
+///
+/// This file is the canonical definition. The TypeScript SDK (src/sdk.ts) is
+/// hand-written for ergonomics and checked against it by
+/// tests/wit-drift.test.ts. The Node host implements it in
+/// src/server/sandbox.ts without any Wasm: `host` is the set of functions the
+/// sandbox prelude is given, and `game` is the adapter it returns.
+///
+/// State, actions, settings and results cross the boundary as JSON strings.
+/// That matches the "must be JSON-serializable" rule, works in every language,
+/// and keeps this file small.
+package lan-party:game@1.0.0;
+
+/// Imported by games. TypeScript games never call these directly: the runner
+/// exposes them as standard globals (Date.now, performance.now, Math.random,
+/// setTimeout/setInterval, console) and as the methods of `ctx`.
+interface host {
+    /// Host epoch milliseconds: `Date.now()` / `new Date()`. The same clock as
+    /// `serverNow` on the wire. Frozen for the duration of one host->game call.
+    now: func() -> f64;
+
+    /// Milliseconds since the round started: `performance.now()`. Monotonic,
+    /// and frozen per call like `now`.
+    monotonic: func() -> f64;
+
+    /// Uniform in [0, 1): `Math.random()`. Seeded per round with `seed`.
+    random: func() -> f64;
+
+    /// Arm a timer owned by the round: `setTimeout` (repeat = false) or
+    /// `setInterval` (repeat = true). The host calls `game.on-timer(id)` when
+    /// it fires. Every timer is cancelled when the round ends, by any path.
+    set-timer: func(delay-ms: f64, repeat: bool) -> u32;
+
+    /// `clearTimeout` / `clearInterval`. Unknown ids are ignored.
+    clear-timer: func(id: u32);
+
+    /// `console.*`, printed on the host tagged `[game scope/name]`.
+    log: func(level: log-level, message: string);
+
+    /// `ctx.update()`: rebroadcast state after this call returns.
+    update: func();
+
+    /// `ctx.end(results)`: finish the round. `results-json` is a game-results.
+    end: func(results-json: string);
+
+    /// `ctx.storage.get(key)`: the stored JSON value, if any.
+    storage-get: func(key: string) -> option<string>;
+
+    /// `ctx.storage.set(key, value)`: fails with a message when the game's
+    /// 256 KB quota would be exceeded.
+    storage-set: func(key: string, value-json: string) -> result<_, string>;
+
+    /// `ctx.storage.delete(key)`.
+    storage-delete: func(key: string);
+
+    enum log-level {
+        debug,
+        info,
+        log,
+        warn,
+        error,
+    }
+}
+
+/// Exported by games. In TypeScript this is the object returned by the
+/// default-exported `createGame(ctx)`, plus timer callbacks.
+interface game {
+    /// `createGame(ctx)`. `ctx-json` is a game-context.
+    create: func(ctx-json: string);
+
+    /// `onAction(playerId, action)`. The action is exactly what the client
+    /// sent, as JSON.
+    on-action: func(player-id: string, action-json: string);
+
+    /// `tick(dtMs)`, at the manifest's tickRate when it is above 0.
+    tick: func(dt-ms: f64);
+
+    on-player-disconnect: func(player-id: string);
+
+    on-player-reconnect: func(player-id: string);
+
+    /// Called when the round ends, after the host has cancelled the game's
+    /// timers.
+    dispose: func();
+
+    /// Read once per broadcast, and sent to every client as is.
+    get-public-state: func() -> string;
+
+    /// Private per-player overlay.
+    get-player-state: func(player-id: string) -> option<string>;
+
+    /// Shallow-merged over public state on the shared visual only.
+    get-shared-state: func() -> option<string>;
+
+    /// A timer armed with `host.set-timer` fired.
+    on-timer: func(id: u32);
+}
+
+/// The JSON shapes carried by the strings above. Records are not used in the
+/// signatures, so that every language can stay on plain JSON, but they are
+/// the contract for what the JSON contains.
+interface types {
+    record player-info {
+        id: string,
+        name: string,
+        /// JSON null when the player has no team.
+        team-id: option<string>,
+    }
+
+    record team-info {
+        id: string,
+        name: string,
+        color: string,
+    }
+
+    /// What `game.create` receives.
+    record game-context {
+        /// Every key the manifest declares, already validated and clamped.
+        settings-json: string,
+        players: list<player-info>,
+        teams: list<team-info>,
+        /// Seed behind `host.random`, logged by the host at round start.
+        seed: u32,
+        /// Multiplier for spectacle pauses. 1 at a party, small in tests.
+        pace: f64,
+    }
+
+    /// What `host.end` receives.
+    record game-results {
+        /// Player id -> points, as a JSON object.
+        points-by-player-json: string,
+        summary: option<string>,
+    }
+}
+
+world lan-party-game {
+    import host;
+    export game;
+}

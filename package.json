@@ -10,7 +10,8 @@
   "files": [
     "dist/",
     "shell/",
-    "src/"
+    "src/",
+    "wit/"
   ],
   "exports": {
     "./sdk": "./src/sdk.ts",
@@ -20,7 +21,8 @@
     "dev": "node src/cli.ts",
     "build": "node scripts/build.mjs",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "wit:types": "npx -y @bytecodealliance/jco@1 types wit/lan-party.wit -o .lan-party/wit-types"
   },
   "engines": {
     "node": ">=20"

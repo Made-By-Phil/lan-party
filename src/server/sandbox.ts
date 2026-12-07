@@ -377,6 +377,12 @@ export class GameSandbox {
       filename: "lan-party:prelude",
     }) as (host: HostImports) => GameAdapter;
     this.adapter = install(this.hostImports());
+    // GAME_EXPORTS is what the WIT drift test checks; make it true here.
+    for (const name of GAME_EXPORTS) {
+      if (typeof (this.adapter as unknown as Record<string, unknown>)[name] !== "function") {
+        throw new Error(`sandbox adapter is missing the WIT export "${name}"`);
+      }
+    }
   }
 
   private hostImports(): HostImports {
