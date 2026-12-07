@@ -12,7 +12,9 @@ import type {
 export type {
   BooleanSetting,
   DisplayMode,
+  GameLicense,
   GameManifest,
+  GamePublisher,
   GameSettings,
   PlayerInfo,
   NumberSetting,
@@ -25,8 +27,20 @@ export type {
 } from "./shared/types.ts";
 
 // ---------------------------------------------------------------------------
-// Server side (server.ts): the host imports the game's default export and
-// calls it once per round. The returned GameServer is authoritative.
+// Server side (server.ts): the host evaluates the game's bundle in a fresh
+// sandbox each round and calls its default export once. The returned
+// GameServer is authoritative.
+//
+// The canonical contract is wit/lan-party.wit (package lan-party:game@1.0.0);
+// these hand-written types are checked against it by tests/wit-drift.test.ts.
+//
+// The server environment is fixed. Standard globals exist but are backed by
+// the host: Date.now()/new Date() (host clock), performance.now() (monotonic
+// since round start), Math.random() (seeded per round, see ctx.seed),
+// setTimeout/setInterval/clear* (owned by the round, cancelled when it ends)
+// and console (printed on the host). The clocks are frozen for the duration of
+// each call into the game. There is no process, require, fetch, WebSocket,
+// Buffer, or Node built-in.
 // ---------------------------------------------------------------------------
 
 export interface GameResults {
@@ -53,6 +67,31 @@ export interface GameContext {
   update(): void;
   /** Finish the round. The instance is discarded afterwards. */
   end(results: GameResults): void;
+  /**
+   * Seed behind Math.random for this round. Printed in the host log at round
+   * start, so a round can be replayed (`lan-party validate --seed <n>`).
+   */
+  seed: number;
+  /**
+   * Multiplier for spectacle pauses (reveals, results screens): 1 at a party,
+   * small in tests. Never apply it to gameplay clocks a player races against.
+   */
+  pace: number;
+  /** Small persistent per-game key-value store (high scores, custom packs). */
+  storage: GameStorage;
+}
+
+/**
+ * Per-game storage that survives rounds and host restarts (but not
+ * `lan-party reset-game-data`). Synchronous. Values are JSON: what you get back
+ * is a fresh parse of what you stored. 256 KB per game.
+ */
+export interface GameStorage {
+  /** The stored JSON value, or undefined. */
+  get(key: string): unknown;
+  /** Store a JSON-serializable value. Throws when over quota. `undefined` deletes. */
+  set(key: string, value: unknown): void;
+  delete(key: string): void;
 }
 
 export interface GameServer {
@@ -63,10 +102,10 @@ export interface GameServer {
   onPlayerDisconnect?(playerId: string): void;
   onPlayerReconnect?(playerId: string): void;
   /**
-   * Release anything that outlives a round — above all your own timers.
-   * Called when the round ends for any reason, including an admin force-end.
-   * Without this a pending setTimeout keeps firing into a discarded round, and
-   * the host can never fully let go of the game.
+   * Called when the round ends for any reason, including an admin force-end,
+   * after the host has already cancelled every timer the game set. Optional:
+   * use it for anything else that needs tidying, such as flushing ctx.storage
+   * writes you were batching.
    */
   dispose?(): void;
   /** Broadcast to everyone. Must be JSON-serializable. */
@@ -105,6 +144,11 @@ export interface GameClientApi {
   /** True for the party lead (earliest-joined connected player). */
   isLead: boolean;
   role: Role;
+  /**
+   * The host's clock (epoch ms) as seen from this device, corrected for the
+   * device's clock skew. Render countdowns as `deadline - game.now()`.
+   */
+  now(): number;
 }
 
 export interface GameClientProps {

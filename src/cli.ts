@@ -12,6 +12,7 @@ import {
 import { discoverGames } from "./server/games.ts";
 import { startServer } from "./server/index.ts";
 import { packageRoot } from "./server/paths.ts";
+import { resetGameData } from "./server/storage.ts";
 
 const HELP = `
 lan-party — host quick local-multiplayer browser games on your LAN
@@ -23,6 +24,8 @@ Usage:
   lan-party remove <id>            Uninstall a game
   lan-party validate <path>        Typecheck, build, and run a game at its
                                    setting extremes
+  lan-party reset-game-data [<id>] Wipe what games stored with ctx.storage
+                                   (one game, or all). --fresh never does.
 
 Server options:
   --port <n>          Port to listen on (default 4700)
@@ -30,6 +33,7 @@ Server options:
                       merged with the bundled games, yours win on id clash)
   --no-shared-visual  Never offer the shared-visual role on the connect screen
   --fresh             Ignore any saved session and start a new party
+                      (game storage is kept; see reset-game-data)
   --no-watch          Don't rebuild when the games folder changes
   -h, --help          Show this help
 
@@ -51,6 +55,11 @@ add options:
 validate options:
   --quick             Skip the typecheck and the setting-extremes runs
   --skip-smoke        Build and typecheck only
+  --seed <n>          Seed Math.random for the smoke runs, to reproduce a
+                      reported round (the seed is printed in the host log)
+
+Environment:
+  LAN_PARTY_PACE      Scales games' spectacle pauses (ctx.pace). Default 1.
 `;
 
 const root = packageRoot();
@@ -159,19 +168,46 @@ function cmdRemove(args: string[]): void {
 }
 
 async function cmdValidate(args: string[]): Promise<void> {
-  const target = args.find((a) => !a.startsWith("--")) ?? ".";
-  const dir = resolve(cwd, target);
+  let seed: number | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--seed") {
+      const v = Number(args[++i]);
+      if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) die(`Invalid seed: ${args[i]}`);
+      seed = v;
+    } else if (!args[i]!.startsWith("--")) {
+      positional.push(args[i]!);
+    }
+  }
+  const dir = resolve(cwd, positional[0] ?? ".");
   try {
-    const { def, warnings } = await validateGameDir(dir, shellDir, {
+    const report = await validateGameDir(dir, shellDir, {
       skipSmoke: args.includes("--skip-smoke"),
       // The authoring/CI check is the thorough one: typecheck plus every
       // numeric setting at its edges. Installs stay fast.
       thorough: !args.includes("--quick"),
+      seed,
     });
-    for (const w of warnings) console.warn(`! ${w}`);
-    console.log(`✓ ${def.manifest.name} (${def.manifest.id}) builds and runs`);
+    for (const w of report.warnings) console.warn(`! ${w}`);
+    const { name, id } = report.def.manifest;
+    const how = args.includes("--skip-smoke") ? "" : ` (seed ${report.seed})`;
+    console.log(`✓ ${name} (${id}) builds and runs${how}`);
   } catch (err) {
     die(`${dir}\n\n${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function cmdResetGameData(args: string[]): void {
+  const game = args.find((a) => !a.startsWith("--"));
+  try {
+    const wiped = resetGameData(join(dataDir, "storage"), game);
+    if (wiped.length === 0) {
+      console.log(game ? `No stored data for "${game}".` : "No stored game data.");
+      return;
+    }
+    for (const id of wiped) console.log(`✓ Wiped stored data for ${id}`);
+  } catch (err) {
+    die(err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -192,6 +228,9 @@ switch (cmd) {
     break;
   case "validate":
     await cmdValidate(rest);
+    break;
+  case "reset-game-data":
+    cmdResetGameData(rest);
     break;
   default: {
     const server = await startServer(parseServerArgs(process.argv.slice(2)));

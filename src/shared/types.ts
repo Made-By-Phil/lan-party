@@ -112,17 +112,40 @@ export interface GameManifest {
   tickRate: number;
   displayMode: DisplayMode;
   /**
-   * Engine compatibility range, e.g. "^0.1.0". Absent means unstated, which is
-   * accepted but flagged by `validate` — games written before the field existed.
+   * Engine compatibility range, e.g. "^1.0.0". Required: a host refuses a game
+   * that omits it or whose range excludes the host's ENGINE_VERSION.
    */
-  engine?: string;
+  engine: string;
   /** Knobs the party can set before a round. Rendered generically by the shell. */
   settings?: SettingSpec[];
+  /**
+   * Reserved (PRD-3). How the server runs. Default "js". Validated when
+   * present; a 1.x host runs "js" only.
+   */
+  runtime?: "js" | "wasm";
+  /** Reserved. Who publishes the game. Validated when present, otherwise unused. */
+  publisher?: GamePublisher;
+  /** Reserved (PRD-7). Validated when present, otherwise unused by a 1.x host. */
+  license?: GameLicense;
 }
+
+export interface GamePublisher {
+  name: string;
+  /** http(s) only. */
+  url?: string;
+}
+
+export type GameLicense = { kind: "free" } | { kind: "paid"; sku: string };
 
 // ---------------------------------------------------------------------------
 // WebSocket protocol
 // ---------------------------------------------------------------------------
+
+/**
+ * Wire protocol major version, sent in `joined`. A shell built for a
+ * different major asks to be reloaded instead of misreading messages.
+ */
+export const PROTOCOL_VERSION = 1;
 
 export type AdminOp =
   | { op: "kick"; playerId: string }
@@ -154,13 +177,15 @@ export type ClientMsg =
   | { type: "client.error"; context: string; message: string; stack?: string };
 
 export type ServerMsg =
-  | { type: "joined"; self: Player | null; role: Role }
+  | { type: "joined"; self: Player | null; role: Role; protocol: number }
   | {
       type: "session";
       session: SessionState;
       catalog: GameManifest[];
       sharedVisualPresent: boolean;
       sharedVisualAllowed: boolean;
+      /** Host epoch-ms when sent. The shell derives its clock offset from it. */
+      serverNow: number;
     }
   | {
       type: "game.state";
@@ -171,6 +196,8 @@ export type ServerMsg =
       you?: unknown;
       /** Roster seated in this round (may be fewer than the party). */
       seated: PlayerInfo[];
+      /** Host epoch-ms when sent, the same clock as the game's Date.now(). */
+      serverNow: number;
     }
   | { type: "game.over"; results: GameResultEntry }
   /** The game bundle changed; reload to pick it up. Never sent mid-round. */

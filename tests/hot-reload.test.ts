@@ -132,7 +132,7 @@ describe("rebuild and reload", () => {
     mkdirSync(bad, { recursive: true });
     writeFileSync(
       join(bad, "game.json"),
-      JSON.stringify({ id: "x/broken", name: "Broken", displayMode: "device" }),
+      JSON.stringify({ id: "x/broken", name: "Broken", displayMode: "device", engine: "^1.0.0" }),
     );
     writeFileSync(join(bad, "client.tsx"), "export default function C() { return <div>oops");
     writeFileSync(join(bad, "server.ts"), "export default function c() { return {}; }");

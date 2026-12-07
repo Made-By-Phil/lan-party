@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { GameManifest } from "../shared/types.ts";
 import { resolveSettings } from "../shared/settings.ts";
 import { packageRoot } from "./paths.ts";
@@ -30,28 +29,31 @@ const OK = "__LP_SMOKE_OK__";
 /**
  * Run a built game server in a child process and check it behaves.
  *
- * A child process rather than an in-process call, for two reasons: a game that
- * calls process.exit() or spins forever would otherwise take the host with it,
- * and only a separate process can tell us whether the game *exits cleanly*.
- * The child never calls process.exit() on success, so a leaked timer or open
- * handle shows up here as a timeout — which is the failure we most want to
- * catch before a game reaches a live party.
+ * The child runs the game through the host's own GameRunner and sandbox, on a
+ * fake clock (smoke-child.ts). It is a separate process only so that a game
+ * that spins forever can be killed by the timeout below instead of hanging
+ * validate. Whether the game lets go of the host is no longer inferred from
+ * the child failing to exit: the release check counts live host timers
+ * directly.
  */
 export async function smokeTestGame(
   builtServerPath: string,
   manifest: GameManifest,
   timeoutMs = 5000,
   settings?: Record<string, unknown>,
+  seed = 1,
 ): Promise<SmokeResult> {
   const child = spawn(
     process.execPath,
     [
       join(packageRoot(), "src/server/smoke-child.ts"),
-      pathToFileURL(builtServerPath).href,
+      builtServerPath,
       JSON.stringify({
+        id: manifest.id,
         minPlayers: manifest.minPlayers,
         tickRate: manifest.tickRate,
         settings: settings ?? resolveSettings(manifest.settings, undefined),
+        seed,
       }),
     ],
     { stdio: ["ignore", "pipe", "pipe"] },
@@ -75,9 +77,7 @@ export async function smokeTestGame(
       child.kill("SIGKILL");
       done({
         ok: false,
-        reason: out.includes(OK)
-          ? `did not exit within ${timeoutMs}ms — a timer or handle is still open after the round`
-          : `did not finish within ${timeoutMs}ms — infinite loop or blocked tick`,
+        reason: `did not finish within ${timeoutMs}ms — infinite loop or blocked tick`,
       });
     }, timeoutMs);
 

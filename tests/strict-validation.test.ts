@@ -35,7 +35,7 @@ function game(files: Record<string, string>, manifest: Record<string, unknown> =
       teams: "none",
       tickRate: 0,
       displayMode: "device",
-      engine: "^0.1.0",
+      engine: "^1.0.0",
       ...manifest,
     }),
   );

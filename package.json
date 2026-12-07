@@ -1,6 +1,6 @@
 {
   "name": "lan-party",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "An opinionated backbone for hosting quick local-multiplayer browser games on your LAN.",
   "license": "MIT",
   "type": "module",

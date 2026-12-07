@@ -20,7 +20,7 @@ const MANIFEST = {
   teams: "none",
   tickRate: 0,
   displayMode: "device",
-  engine: "^0.1.0",
+  engine: "^1.0.0",
 };
 
 /** Write a game folder from a map of relative path -> contents. */

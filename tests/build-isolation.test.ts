@@ -37,6 +37,7 @@ function makeGames(games: Record<string, { client?: string; server?: string }>):
         teams: "none",
         tickRate: 0,
         displayMode: "device",
+        engine: "^1.0.0",
       }),
     );
     writeFileSync(join(d, "client.tsx"), files.client ?? CLIENT);

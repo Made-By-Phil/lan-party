@@ -1,12 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { builtinModules } from "node:module";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import * as esbuild from "esbuild";
 import { engineMismatch, satisfiesEngine } from "../engine.ts";
-import type { CreateGame } from "../sdk.ts";
 import { validateSettingSpecs } from "../shared/settings.ts";
-import type { GameManifest } from "../shared/types.ts";
+import type { GameLicense, GameManifest, GamePublisher } from "../shared/types.ts";
 import { packageRoot } from "./paths.ts";
+import type { GameBundle } from "./runner.ts";
+import { FORBIDDEN_GLOBALS, forbiddenMessage } from "./sandbox.ts";
 
 export interface GameDef {
   manifest: GameManifest;
@@ -117,8 +118,14 @@ export function normalizeGameId(raw: unknown, folder: string): string {
 }
 
 function validateManifest(raw: any, folder: string): GameManifest {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("game.json must be a JSON object");
+  }
+  // SDK v1: the range is required. A game that does not say which contract it
+  // was written against cannot be refused cleanly when the contract changes.
   const engine = typeof raw.engine === "string" && raw.engine.trim() ? raw.engine.trim() : undefined;
-  if (engine && !satisfiesEngine(engine)) throw new Error(engineMismatch(engine));
+  if (!engine) throw new Error('game.json needs an "engine" range, e.g. "engine": "^1.0.0"');
+  if (!satisfiesEngine(engine)) throw new Error(engineMismatch(engine));
   const id = normalizeGameId(raw.id, folder);
   const num = (v: unknown, fallback: number) =>
     typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
@@ -131,7 +138,7 @@ function validateManifest(raw: any, folder: string): GameManifest {
   if (typeof raw.name !== "string" || !raw.name.trim()) {
     throw new Error("game.json needs a name");
   }
-  return {
+  const manifest: GameManifest = {
     id,
     name: raw.name.trim(),
     description: typeof raw.description === "string" ? raw.description : "",
@@ -143,6 +150,52 @@ function validateManifest(raw: any, folder: string): GameManifest {
     engine,
     settings: validateSettingSpecs(raw.settings),
   };
+  // Reserved for later PRDs. Checked when present so a typo fails now rather
+  // than on the host that starts reading them; otherwise ignored by v1.
+  if (raw.runtime !== undefined) manifest.runtime = validateRuntime(raw.runtime);
+  if (raw.publisher !== undefined) manifest.publisher = validatePublisher(raw.publisher);
+  if (raw.license !== undefined) manifest.license = validateLicense(raw.license);
+  // Any other top-level field is ignored: unknown fields are how a newer game
+  // stays loadable on an older 1.x host.
+  return manifest;
+}
+
+function validateRuntime(v: unknown): "js" | "wasm" {
+  if (v !== "js" && v !== "wasm") throw new Error('"runtime" must be "js" or "wasm"');
+  if (v === "wasm") {
+    throw new Error('"runtime": "wasm" games need a newer host — this one runs "js" games only');
+  }
+  return v;
+}
+
+function validatePublisher(v: unknown): GamePublisher {
+  const p = v as { name?: unknown; url?: unknown } | null;
+  if (!p || typeof p !== "object" || Array.isArray(p) || typeof p.name !== "string" || !p.name.trim()) {
+    throw new Error('"publisher" must be { "name": string, "url"?: string }');
+  }
+  const out: GamePublisher = { name: p.name.trim() };
+  if (p.url !== undefined) {
+    let ok = false;
+    try {
+      ok = typeof p.url === "string" && /^https?:$/.test(new URL(p.url).protocol);
+    } catch {
+      ok = false;
+    }
+    if (!ok) throw new Error('"publisher.url" must be an http(s) URL');
+    out.url = p.url as string;
+  }
+  return out;
+}
+
+function validateLicense(v: unknown): GameLicense {
+  const l = v as { kind?: unknown; sku?: unknown } | null;
+  if (l && typeof l === "object" && !Array.isArray(l)) {
+    if (l.kind === "free") return { kind: "free" };
+    if (l.kind === "paid" && typeof l.sku === "string" && l.sku.trim()) {
+      return { kind: "paid", sku: l.sku.trim() };
+    }
+  }
+  throw new Error('"license" must be { "kind": "free" } or { "kind": "paid", "sku": string }');
 }
 
 /**
@@ -156,7 +209,8 @@ export function mergeCatalogs(bundled: GameDef[], user: GameDef[]): GameDef[] {
 }
 
 // ---------------------------------------------------------------------------
-// Building. One esbuild pass per game server module (imported by the host),
+// Building. One esbuild pass per game server (a self-contained IIFE that the
+// host evaluates in a fresh vm context every round),
 // one pass for the client app: shell + every game's client/shared components
 // in a single bundle sharing a single React instance.
 // ---------------------------------------------------------------------------
@@ -190,18 +244,100 @@ export interface BuildReport {
 
 /** File name is derived from the id, which may be namespaced (`author/game`). */
 const serverOutfile = (buildDir: string, id: string): string =>
-  join(buildDir, `${id.replace(/[^a-z0-9._-]/gi, "_")}.server.mjs`);
+  join(buildDir, `${id.replace(/[^a-z0-9._-]/gi, "_")}.server.js`);
+
+/** The global the IIFE bundle assigns its exports to; the sandbox reads it. */
+export const BUNDLE_GLOBAL = "__lpGame";
+
+const BUILTINS = new Set(builtinModules);
+const FORBIDDEN_MARK = "__lp_forbidden__";
+
+/**
+ * Game servers may import their own files (code, JSON, text) and, as types
+ * only, `lan-party/sdk`. Nothing else: no Node built-ins and no packages,
+ * because the v1 environment has neither (PRD-1 §4).
+ */
+const serverImports: esbuild.Plugin = {
+  name: "lan-party-server-imports",
+  setup(build) {
+    build.onResolve({ filter: /.*/ }, (args) => {
+      const p = args.path;
+      if (args.kind === "entry-point" || p.startsWith(".") || isAbsolute(p)) return undefined;
+      if (p === "lan-party/sdk") return { path: SDK_PATH };
+      if (p === "lan-party/sdk/controls") {
+        return { errors: [{ text: `"${p}" is client-only — game servers cannot import it` }] };
+      }
+      if (p.startsWith("node:") || BUILTINS.has(p)) {
+        return {
+          errors: [
+            { text: `imports "${p}" — Node built-ins are not available to game servers (lan-party SDK v1)` },
+          ],
+        };
+      }
+      return {
+        errors: [
+          { text: `imports "${p}" — game servers can import only their own files and "lan-party/sdk" types` },
+        ],
+      };
+    });
+  },
+};
+
+/**
+ * Every static reference to a forbidden global is rewritten to a marker, so a
+ * game that mentions `process` (or `globalThis.process`) fails the build with
+ * the name, even on a code path no test ever reaches. Local variables of the
+ * same name are untouched: esbuild only substitutes free identifiers.
+ */
+const forbiddenDefines: Record<string, string> = Object.fromEntries(
+  FORBIDDEN_GLOBALS.flatMap((name) =>
+    [name, `globalThis.${name}`, `self.${name}`, `window.${name}`].map((k) => [
+      k,
+      `${FORBIDDEN_MARK}${name}`,
+    ]),
+  ),
+);
+const FORBIDDEN_USE = new RegExp(`${FORBIDDEN_MARK}(\\w+)`, "g");
 
 async function buildOneServer(def: GameDef, buildDir: string): Promise<string> {
   const outfile = serverOutfile(buildDir, def.manifest.id);
-  await esbuild.build({
-    ...COMMON,
-    entryPoints: [def.serverEntry],
-    platform: "node",
-    packages: "external",
-    outfile,
-  });
+  await buildServerBundle(def.serverEntry, outfile);
   return outfile;
+}
+
+/**
+ * Build a game server for the v1 environment: one self-contained IIFE with no
+ * externals, evaluated in a vm context each round. Throws a readable error
+ * naming any forbidden import or global.
+ */
+export async function buildServerBundle(entry: string, outfile: string): Promise<void> {
+  const result = await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    format: "iife",
+    globalName: BUNDLE_GLOBAL,
+    platform: "neutral",
+    target: "es2022",
+    // Neutral resolves no package.json fields; there are no packages anyway.
+    mainFields: [],
+    sourcemap: "linked",
+    logLevel: "silent",
+    plugins: [serverImports],
+    define: forbiddenDefines,
+    outfile,
+    write: false,
+  });
+  const js = result.outputFiles.find((f) => f.path.endsWith(".js"));
+  if (!js) throw new Error("server build produced no output");
+  const used = [...new Set([...js.text.matchAll(FORBIDDEN_USE)].map((m) => m[1]!))];
+  if (used.length > 0) throw new Error(used.map(forbiddenMessage).join(" "));
+  mkdirSync(dirname(outfile), { recursive: true });
+  for (const f of result.outputFiles) writeFileSync(f.path, f.contents);
+}
+
+/** Read a built server for one round. Each round evaluates it in a fresh context. */
+export function readGameBundle(builtFile: string): GameBundle {
+  return { code: readFileSync(builtFile, "utf8"), filename: builtFile };
 }
 
 /** Compile one game's client (and shared) alone, to see whether it is the bad apple. */
@@ -286,15 +422,6 @@ export async function buildGames(
   }
 
   return { ok: survivors, failed, builtServers };
-}
-
-export async function loadGameServer(builtFile: string): Promise<CreateGame> {
-  // Cache-bust so a host restart after editing a game picks up new code.
-  const mod = await import(`${pathToFileURL(builtFile).href}?t=${Date.now()}`);
-  if (typeof mod.default !== "function") {
-    throw new Error(`${builtFile} must default-export a createGame(ctx) function`);
-  }
-  return mod.default as CreateGame;
 }
 
 async function bundleClient(

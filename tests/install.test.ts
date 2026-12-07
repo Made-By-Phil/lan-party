@@ -33,7 +33,7 @@ function makeGame(id: string, serverBody?: string): string {
       teams: "none",
       tickRate: 0,
       displayMode: "device",
-      engine: "^0.1.0",
+      engine: "^1.0.0",
     }),
   );
   writeFileSync(join(dir, "client.tsx"), CLIENT);
@@ -128,7 +128,7 @@ describe("installGame", () => {
     expect(existsSync(join(p.gamesDir, "ana__quiz", "game.json"))).toBe(true);
 
     const lock = readLockfile(p.dataDir);
-    expect(lock.games["ana/quiz"]).toMatchObject({ dir: "ana__quiz", engine: "^0.1.0" });
+    expect(lock.games["ana/quiz"]).toMatchObject({ dir: "ana__quiz", engine: "^1.0.0" });
   });
 
   it("refuses an uncurated network source without --trust", async () => {
@@ -136,7 +136,22 @@ describe("installGame", () => {
     await expect(installGame("github:someone/whatever", p)).rejects.toThrow(/--trust/);
   });
 
-  it("rejects a game that never releases the event loop", async () => {
+  it("rejects a game that reaches for the machine, leaving nothing behind", async () => {
+    const nosy = makeGame(
+      "mallory/nosy",
+      `import type { GameContext, GameServer } from "lan-party/sdk";
+       export default function create(ctx: GameContext): GameServer {
+         const home = (globalThis as any).process.env.HOME;
+         return { onAction() {}, getPublicState() { return { home }; } };
+       }`,
+    );
+    const p = party();
+    await expect(installGame(nosy, p)).rejects.toThrow(/`process` is not available/);
+    // Nothing half-written is left behind for the host to trip over.
+    expect(existsSync(join(p.gamesDir, "mallory__nosy"))).toBe(false);
+  });
+
+  it("accepts a game that never clears its timer: the host releases it (v1)", async () => {
     const leaky = makeGame(
       "mallory/leaky",
       `import type { GameContext, GameServer } from "lan-party/sdk";
@@ -146,23 +161,7 @@ describe("installGame", () => {
        }`,
     );
     const p = party();
-    await expect(installGame(leaky, p)).rejects.toThrow(/smoke test failed/);
-    // Nothing half-written is left behind for the host to trip over.
-    expect(existsSync(join(p.gamesDir, "mallory__leaky"))).toBe(false);
-    // Deliberately exceeds the default: this case waits out the smoke timeout.
-  }, 20_000);
-
-  it("accepts the same game once it disposes its timer", async () => {
-    const fixed = makeGame(
-      "mallory/leaky",
-      `import type { GameContext, GameServer } from "lan-party/sdk";
-       export default function create(ctx: GameContext): GameServer {
-         const t = setInterval(() => {}, 50);
-         return { dispose() { clearInterval(t); }, onAction() {}, getPublicState() { return {}; } };
-       }`,
-    );
-    const p = party();
-    await expect(installGame(fixed, p)).resolves.toMatchObject({ id: "mallory/leaky" });
+    await expect(installGame(leaky, p)).resolves.toMatchObject({ id: "mallory/leaky" });
   });
 
   it("rejects a game whose engine range excludes this host", async () => {
@@ -173,13 +172,20 @@ describe("installGame", () => {
     await expect(installGame(dir, party())).rejects.toThrow(/needs engine \^9\.0\.0/);
   });
 
-  it("warns when a game states no engine range but still installs it", async () => {
+  it("refuses a game that states no engine range (required since v1)", async () => {
     const dir = makeGame("ana/unstated");
     const m = JSON.parse(readFileSync(join(dir, "game.json"), "utf8"));
     delete m.engine;
     writeFileSync(join(dir, "game.json"), JSON.stringify(m));
-    const r = await installGame(dir, party());
-    expect(r.warnings.join(" ")).toMatch(/engine/);
+    await expect(installGame(dir, party())).rejects.toThrow(/needs an "engine" range/);
+  });
+
+  it("refuses a 0.x game on a 1.x host, with the update message", async () => {
+    const dir = makeGame("ana/legacy");
+    const m = JSON.parse(readFileSync(join(dir, "game.json"), "utf8"));
+    m.engine = "^0.1.0";
+    writeFileSync(join(dir, "game.json"), JSON.stringify(m));
+    await expect(installGame(dir, party())).rejects.toThrow(/needs engine \^0\.1\.0, but this host is 1\.0\.0/);
   });
 
   it("replaces an existing install in place", async () => {

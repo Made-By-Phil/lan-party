@@ -7,6 +7,7 @@ import { Hub } from "./hub.ts";
 import { packageRoot } from "./paths.ts";
 import { printBanner } from "./qr.ts";
 import { Session } from "./session.ts";
+import { StorageRegistry } from "./storage.ts";
 
 export interface ServerConfig {
   port: number;
@@ -18,6 +19,23 @@ export interface ServerConfig {
   quiet?: boolean;
   /** Watch games dirs and rebuild on change. Default true. */
   watch?: boolean;
+  /** ctx.pace for every round. Defaults to LAN_PARTY_PACE, else 1. */
+  pace?: number;
+}
+
+/**
+ * LAN_PARTY_PACE scales spectacle pauses (reveals, results screens) so test
+ * harnesses can run rounds quickly. Only the host reads it; games get ctx.pace.
+ */
+export function paceFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.LAN_PARTY_PACE;
+  if (raw === undefined || raw.trim() === "") return 1;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    console.warn(`[lan-party] ignoring LAN_PARTY_PACE="${raw}" — expected a number ≥ 0`);
+    return 1;
+  }
+  return n;
 }
 
 export interface RunningServer {
@@ -65,6 +83,11 @@ export async function startServer(cfg: ServerConfig): Promise<RunningServer> {
   const session = Session.load(join(dataDir, "session.json"), cfg.fresh);
   const hub = new Hub(session, defs, builtServers, {
     allowShared: cfg.allowShared,
+    pace: cfg.pace ?? paceFromEnv(),
+    quiet: cfg.quiet,
+    // Game data lives beside the session but is not the party's: --fresh
+    // never touches it (PRD-1 decision 4). `lan-party reset-game-data` does.
+    storage: new StorageRegistry(join(dataDir, "storage")),
     install: {
       gamesDir: userDir ?? join(cfg.cwd, "games"),
       dataDir,
@@ -165,7 +188,7 @@ export async function startServer(cfg: ServerConfig): Promise<RunningServer> {
     async close() {
       if (rebuildTimer) clearTimeout(rebuildTimer);
       for (const w of watchers) w.close();
-      hub.runner?.stop();
+      hub.shutdown();
       session.save();
       wss.close();
       await new Promise<void>((res) => httpServer.close(() => res()));

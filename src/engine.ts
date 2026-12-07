@@ -7,7 +7,7 @@
  * The SDK contract version. Minor bumps on release, major bumps on any
  * breaking SDK change. Kept in lockstep with package.json (asserted by test).
  */
-export const ENGINE_VERSION = "0.1.0";
+export const ENGINE_VERSION = "1.0.0";
 
 type Triple = [number, number, number];
 
@@ -33,8 +33,8 @@ function caretUpper([maj, min, pat]: Triple): Triple {
 /**
  * Does `version` satisfy `range`? Supports the subset a game manifest needs:
  * `*`, `1.x`, `1.2.x`, `^1.2.3`, `~1.2.3`, comparators, and exact versions.
- * An absent range means "unstated", which is treated as compatible — games
- * predate the field and the validator warns about it separately.
+ * An absent range is treated as compatible here; requiring one is the manifest
+ * validator's job (SDK v1 makes `engine` mandatory in game.json).
  */
 export function satisfiesEngine(range: string | undefined | null, version = ENGINE_VERSION): boolean {
   const ver = parse(version);

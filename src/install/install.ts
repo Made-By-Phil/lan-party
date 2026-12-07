@@ -21,6 +21,7 @@ import { join, resolve } from "node:path";
 import { resolveSettings } from "../shared/settings.ts";
 import type { GameManifest } from "../shared/types.ts";
 import { buildGames, loadGameDef, type GameDef } from "../server/games.ts";
+import { randomSeed } from "../server/sandbox.ts";
 import { typecheckGame } from "../server/typecheck.ts";
 import {
   perClientBytesPerSecond,
@@ -211,6 +212,8 @@ async function materialize(
 export interface ValidationReport {
   def: GameDef;
   warnings: string[];
+  /** Seed the smoke runs used; pass it back with `validate --seed` to reproduce. */
+  seed: number;
 }
 
 /**
@@ -245,20 +248,20 @@ export function settingExtremes(specs: GameManifest["settings"]): {
 
 /**
  * Validate a game folder the way the host will: manifest, engine range, a real
- * build, and (unless skipped) a smoke test in a child process. This is the same
- * check the CLI's `validate` runs, so "it installed" and "it passes validate"
- * can never disagree.
+ * build in the v1 environment (forbidden imports and globals fail here), and
+ * (unless skipped) a smoke test through the host's own runner: junk input, a
+ * stretch of game time, a determinism replay, and a release check. This is the
+ * same check the CLI's `validate` runs, so "it installed" and "it passes
+ * validate" can never disagree.
  */
 export async function validateGameDir(
   dir: string,
   shellDir: string,
-  opts: { skipSmoke?: boolean; thorough?: boolean } = {},
+  opts: { skipSmoke?: boolean; thorough?: boolean; seed?: number } = {},
 ): Promise<ValidationReport> {
   const def = loadGameDef(dir);
   const warnings: string[] = [];
-  if (!def.manifest.engine) {
-    warnings.push('no "engine" range in game.json — it may break on a future host');
-  }
+  const seed = (opts.seed ?? randomSeed()) >>> 0;
 
   const work = mkdtempSync(join(tmpdir(), "lp-validate-"));
   try {
@@ -289,10 +292,10 @@ export async function validateGameDir(
         : [{ label: "defaults", settings: resolveSettings(def.manifest.settings, undefined) }];
 
       for (const run of runs) {
-        const smoke = await smokeTestGame(built, def.manifest, 5000, run.settings);
+        const smoke = await smokeTestGame(built, def.manifest, 5000, run.settings, seed);
         if (!smoke.ok) {
           const at = run.label === "defaults" ? "" : ` at ${run.label}`;
-          throw new Error(`smoke test failed${at} — ${smoke.reason}`);
+          throw new Error(`smoke test failed${at} (seed ${seed}) — ${smoke.reason}`);
         }
         const bytes = smoke.snapshotBytes ?? 0;
         if (bytes > SNAPSHOT_BUDGET_BYTES) {
@@ -311,7 +314,7 @@ export async function validateGameDir(
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
-  return { def, warnings };
+  return { def, warnings, seed };
 }
 
 export async function installGame(

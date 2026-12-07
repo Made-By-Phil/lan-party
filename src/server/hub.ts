@@ -12,9 +12,11 @@ import type {
   Role,
   ServerMsg,
 } from "../shared/types.ts";
+import { PROTOCOL_VERSION } from "../shared/types.ts";
 import type { GameDef } from "./games.ts";
-import { loadGameServer } from "./games.ts";
+import { readGameBundle } from "./games.ts";
 import { GameRunner } from "./runner.ts";
+import { MemoryStorage, type GameStorage, type StorageRegistry } from "./storage.ts";
 import type { Session } from "./session.ts";
 
 interface Conn {
@@ -36,6 +38,12 @@ export interface HubOptions {
   allowShared: boolean;
   /** Absent means in-party installing is unavailable (e.g. in tests). */
   install?: InstallHooks;
+  /** Backs ctx.storage. Absent means storage lives in memory for the round only. */
+  storage?: StorageRegistry;
+  /** ctx.pace for every round. Default 1. */
+  pace?: number;
+  /** Don't print round-start lines (tests). */
+  quiet?: boolean;
 }
 
 /**
@@ -279,7 +287,7 @@ export class Hub {
       }
       conn.role = "shared";
       conn.playerId = null;
-      this.send(conn, { type: "joined", self: null, role: "shared" });
+      this.send(conn, { type: "joined", self: null, role: "shared", protocol: PROTOCOL_VERSION });
       this.broadcastSession();
       this.sendGameState(conn);
       return;
@@ -291,7 +299,7 @@ export class Hub {
     conn.role = "player";
     conn.playerId = token;
     const player = this.session.connect(token, msg.name, conn.debugAddr);
-    this.send(conn, { type: "joined", self: player, role: "player" });
+    this.send(conn, { type: "joined", self: player, role: "player", protocol: PROTOCOL_VERSION });
     this.broadcastSession();
     if (this.runner) {
       this.runner.onPlayerReconnect(player.id);
@@ -407,14 +415,29 @@ export class Hub {
 
     let runner: GameRunner;
     try {
-      const create = await loadGameServer(built);
       const settings = resolveSettings(def.manifest.settings, this.session.settings[gameId]);
-      runner = new GameRunner(def, seated, teams, settings, {
-        broadcast: () => this.broadcastGameState(),
-        onEnd: (results) => this.finishGame(results),
-      });
+      runner = new GameRunner(
+        def,
+        seated,
+        teams,
+        settings,
+        {
+          broadcast: () => this.broadcastGameState(),
+          onEnd: (results) => this.finishGame(results),
+          wantsShared: () => this.sharedVisualPresent,
+        },
+        {
+          bundle: readGameBundle(built),
+          pace: this.opts.pace,
+          storage: this.storageFor(gameId),
+        },
+      );
       this.runner = runner;
-      runner.start(create);
+      // Logged before start: if createGame throws, the seed is what reproduces it.
+      if (!this.opts.quiet) {
+        console.log(`[lan-party] round of ${gameId} starting — seed ${runner.seed}`);
+      }
+      runner.start();
     } catch (err) {
       console.error(`[lan-party] failed to start "${gameId}":`, err);
       this.runner = null;
@@ -424,6 +447,22 @@ export class Hub {
     this.session.activeGameId = gameId;
     this.session.changed();
     this.broadcastGameState();
+  }
+
+  private memoryStores = new Map<string, MemoryStorage>();
+
+  /** ctx.storage for a game: on disk when the host has a data dir, else in memory. */
+  private storageFor(gameId: string): GameStorage {
+    if (this.opts.storage) return this.opts.storage.for(gameId);
+    let s = this.memoryStores.get(gameId);
+    if (!s) this.memoryStores.set(gameId, (s = new MemoryStorage()));
+    return s;
+  }
+
+  /** Host shutdown: end the round's timers and write any pending game storage. */
+  shutdown(): void {
+    this.runner?.stop();
+    this.opts.storage?.flushAll();
   }
 
   private finishGame(results: GameResults): void {
@@ -468,6 +507,7 @@ export class Hub {
       catalog: this.catalog(),
       sharedVisualPresent: this.sharedVisualPresent,
       sharedVisualAllowed: this.opts.allowShared,
+      serverNow: Date.now(),
     };
   }
 
@@ -475,30 +515,49 @@ export class Hub {
     this.broadcast(this.sessionMsg());
   }
 
+  /**
+   * Public (and shared) state is read from the game and serialized ONCE per
+   * broadcast, then spliced into each connection's message; only the
+   * per-player `you` overlay is read per player. A contract guarantee games
+   * may rely on (PRD-1 §5), not just an optimisation.
+   */
   broadcastGameState(): void {
-    if (!this.runner) return;
-    for (const c of this.conns) this.sendGameState(c);
+    const runner = this.runner;
+    if (!runner) return;
+    const frame = this.gameFrame(runner);
+    for (const c of this.conns) this.sendFrame(c, runner, frame);
   }
 
   private sendGameState(conn: Conn): void {
     const runner = this.runner;
     if (!runner || !conn.role) return;
-    const base = {
-      type: "game.state" as const,
-      gameId: runner.def.manifest.id,
-      seated: runner.seated,
-    };
+    this.sendFrame(conn, runner, this.gameFrame(runner));
+  }
+
+  private gameFrame(runner: GameRunner): { head: string; pub: string; shared?: string } {
+    const snap = runner.snapshot();
+    const head =
+      `{"type":"game.state","gameId":${JSON.stringify(runner.def.manifest.id)}` +
+      `,"seated":${JSON.stringify(runner.seated)},"serverNow":${Date.now()}`;
+    return { head, pub: snap.pub, shared: snap.shared };
+  }
+
+  private sendFrame(
+    conn: Conn,
+    runner: GameRunner,
+    frame: { head: string; pub: string; shared?: string },
+  ): void {
+    if (!conn.role || conn.ws.readyState !== conn.ws.OPEN) return;
+    let raw: string;
     if (conn.role === "shared") {
-      this.send(conn, { ...base, state: runner.sharedState() });
+      raw = `${frame.head},"state":${frame.shared ?? frame.pub}}`;
     } else if (conn.playerId && runner.isSeated(conn.playerId)) {
-      this.send(conn, {
-        ...base,
-        state: runner.publicState(),
-        you: runner.playerState(conn.playerId),
-      });
+      const you = runner.playerState(conn.playerId);
+      raw = `${frame.head},"state":${frame.pub}${you === undefined ? "" : `,"you":${you}`}}`;
     } else {
       // Not seated this round: public state only (the shell shows a wait screen).
-      this.send(conn, { ...base, state: runner.publicState() });
+      raw = `${frame.head},"state":${frame.pub}}`;
     }
+    conn.ws.send(raw);
   }
 }
