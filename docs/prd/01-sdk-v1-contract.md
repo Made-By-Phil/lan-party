@@ -1,6 +1,6 @@
 # PRD-1: SDK v1, the capability contract
 
-Status: **draft** (2026-12-07) · Owner: Phil · Part of [next-evolution.md](../next-evolution.md)
+Status: **approved, in implementation** (2026-12-07) · Owner: Phil · Part of [next-evolution.md](../next-evolution.md)
 (decisions 65–66)
 
 ## Summary
@@ -204,10 +204,13 @@ same vm environment as the host**, so there's no second code path. It adds three
 - M11 All 17 official games migrated and green in `lan-party-games` CI against the 1.0 host.
 - M12 `docs/writing-a-game.md` and `docs/DESIGN.md` updated, plus a "migrating from 0.x"
   section.
+- M13 `ctx.storage`: synchronous get/set/delete, JSON values, 256 KB quota per game,
+  persisted per game id, debounced writes, flushed on round end and host shutdown.
+- M14 Clock frozen per host→game call; `validate`'s determinism check relies on it.
 
 **Should**
-- S1 `ctx.storage` with quota and persistence as described.
 - S2 `lan-party validate --seed <n>` to reproduce a reported round.
+- S3 `lan-party reset-game-data [<game>]` wipes stored game data; `--fresh` never does.
 
 **Could**
 - C1 Host logs a replay file (seed + timestamped actions) per round, opt-in, as groundwork
@@ -242,16 +245,14 @@ same vm environment as the host**, so there's no second code path. It adds three
 3. Update the guide, then run the cold-context agent check. Fold any gaps back into the guide.
 4. Release host 1.0.0 and games together, and set the registry index's engine ranges to `^1.0.0`.
 
-## Open questions
+## Decisions (resolved 2026-12-07)
 
-1. **Globals vs explicit ctx.** This PRD recommends host-backed standard globals. The
-   alternative is `ctx.now()`/`ctx.setTimeout()` only, with the globals removed. That is
-   more explicit and maps 1:1 to WIT, but it breaks every game and fights LLM habits. Keep
-   the recommendation?
-2. **Storage scope.** Is per-game persistent storage worth having in v1 (S1), or should it
-   wait for a concrete game that needs it?
-3. **`Date.now()` during a round.** Should it advance in real time (current behaviour), or
-   freeze within a single callback so one action sees one consistent "now"? Freezing makes
-   determinism and replays stricter at almost no cost to authors.
-4. **Storage and `--fresh`.** This PRD keeps game storage across `--fresh`. Should there be a
-   separate `--reset-game-data`?
+1. **Host-backed standard globals** (§1) are the API. `ctx` carries only what has no
+   standard equivalent.
+2. **`ctx.storage` is in v1.** S1 is promoted to **M13**.
+3. **Time freezes per callback.** `Date.now()`, `new Date()` and `performance.now()` return
+   one value for the whole duration of a single host→game call (`createGame`, `onAction`,
+   `tick`, a timer callback, `on-player-*`). One action sees one consistent "now", and
+   replays are exact. Added as **M14**.
+4. **Game storage survives `--fresh`.** It is the game's data, not the party's. Wiping it is
+   an explicit `lan-party reset-game-data [<game>]` (**S3**).
