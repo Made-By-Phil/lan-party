@@ -377,3 +377,38 @@ sketch in two places worth recording.
     only the current turn leaves a two-player round taking 32 minutes. These stay in
     the guide and the checklist, and are the argument for each game unit-testing the
     function that decides its winner.
+
+## The next evolution: agreed direction, not yet built (2026-12-07)
+
+Brainstormed after the first round of external feedback. The full reasoning and the
+PRD sequence live in [next-evolution.md](next-evolution.md).
+
+65. **SDK v1 is a capability boundary.** Game server code may touch only what the host
+    hands it: clock, seedable RNG, host-owned timers, per-game storage, read-only assets,
+    logging. No Node built-ins. Client code is already sandboxed by the browser, so this
+    is the only boundary we have to build, and it is what makes sandboxing, a new host,
+    open taps, and paid content possible. It lands first on the existing Node host.
+
+66. **The contract is defined once, in WIT, with two runners.** TS games run in an
+    embedded JS isolate (zero toolchain, keeps the LLM-authoring thesis). Games in any
+    other language ship as Wasm components run by wasmtime. TS types are generated from
+    the WIT so the two can't drift. Neither language is forced on authors.
+
+67. **The host moves to Rust.** One choice buys a single binary per platform, headroom
+    for heavy games (an RTS with hundreds of units will be CPU-bound), and a lean
+    resource profile. A load harness on a Pi and a laptop sets the baseline first.
+
+68. **LAN Party is a good neighbor.** The host machine is usually not dedicated, so
+    resource budgets are requirements: near-zero idle CPU, per-game memory caps and
+    per-tick CPU budgets enforced by the runtime, and a tick-overrun policy that degrades
+    the game rather than starving the machine.
+
+69. **Bring-your-own-computer means browsers plus a netcode kit, not a native client.**
+    Laptops join through the browser; the SDK gains capability hints, interpolation,
+    optional prediction, an optional WebRTC transport, and lockstep support. A native
+    client is deferred until a flagship game provably can't run in the browser.
+
+70. **Paid content: the host owns, guests play.** Only whoever runs the host buys; joiners
+    never need accounts. One-time purchase first, verified offline with a signed license
+    token. The token format reserves `expires` so subscriptions remain possible later.
+    `license`/`publisher` fields are reserved in `game.json` and the tap index now.

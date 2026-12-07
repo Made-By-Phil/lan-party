@@ -6,6 +6,10 @@ context-free LLM) can pick any of them up. Smaller deferred items live in
 [BACKLOG.md](BACKLOG.md); the SDK contract lives in
 [docs/writing-a-game.md](docs/writing-a-game.md) and [docs/DESIGN.md](docs/DESIGN.md).
 
+**The longer arc** (SDK v1 capability boundary, Rust host with sandboxed runners, taps,
+bring-your-own-computer play, paid content) is in
+[docs/next-evolution.md](docs/next-evolution.md), agreed 2026-12-07.
+
 ## The thesis: LLM-authored games
 
 The short-term measure of success: a user prompts an LLM ("build me a game where…",
