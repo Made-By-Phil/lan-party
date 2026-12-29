@@ -295,7 +295,7 @@ adjustPoints, teams CRUD, autoBalance, startGame, endGame), `game.action {action
 
 Host → client: `joined {self, role, protocol}`,
 `session {session, catalog, sharedVisualPresent, sharedVisualAllowed, serverNow}`
-(broadcast on any lobby/roster change), `game.state {gameId, state, you?, seated,
+(broadcast on any lobby/roster change), `game.state {gameId, state, you?, seated?,
 serverNow}`, `game.over {results}`, `reload`, `registry.*`, `error {message, code?}`.
 
 - **Versioned.** `joined.protocol` is the protocol major (`PROTOCOL_VERSION`, now 1). A
@@ -307,6 +307,12 @@ serverNow}`, `game.over {results}`, `reload`, `registry.*`, `error {message, cod
   `getSharedState()`) once, serializes each once, and splices the per-player `you` in
   per connection. "Public state is read once per broadcast" is a contract guarantee
   that games may rely on and any future host must keep.
+- **Roster once per round.** `seated` (the round's frozen roster) is sent only in a
+  connection's first `game.state` of each round; later states omit it, and the shell
+  keeps the one it has until `game.over` or the return to the lobby. A reconnect is a
+  new connection, so its first state carries the roster again. Re-sending it was about
+  500 of a 747-byte lockstep `game.state`. Games are unaffected: they still get the
+  roster as `ctx.players` on the server and `players` on the client.
 - **Broadcast cadence.** Event-driven games (`tickRate: 0`) broadcast immediately
   after every accepted action, `onPlayer*` call, `ctx.update()`, or timer that visibly
   changed public state. Real-time games (`tickRate > 0`) broadcast **once per tick**:

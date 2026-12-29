@@ -541,3 +541,16 @@ unreleased.
     report. Nothing new is needed for the fake clock: it fires timers at their due time,
     so `validate`'s schedule is exact and still deterministic.
 
+86. **`game.state` carries `seated` only in a connection's first state of each round.**
+    The roster is frozen for the round, yet it was in every message: about 500 of 747
+    bytes per `game.state` in a lockstep game, times every device, times every tick.
+    The hub remembers, per connection, which round it last sent the roster for
+    (`Conn.rosterSentFor`), splices `,"seated":[…]` (serialized once per round) into
+    that connection's first frame, and omits it afterwards. A reconnect, or a join as a
+    different role, starts over, so the roster always arrives before any state that
+    relies on it. `seated` is optional in `ServerMsg`; the shell caches it in its
+    active game and drops it with the game on `game.over` or the return to the lobby.
+    This is a shell/protocol change only: games still receive `ctx.players` and the
+    client's `players` unchanged. The protocol stays at 1 because v1 has not shipped;
+    a 1.0 shell talking to this host is the same release.
+

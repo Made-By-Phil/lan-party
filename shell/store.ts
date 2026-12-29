@@ -184,16 +184,24 @@ class Store {
         if (msg.session.phase === "lobby" && this.state.game) this.set({ game: null });
         break;
       }
-      case "game.state":
+      case "game.state": {
+        // The host sends the roster once per round per connection; later
+        // states omit it. The cached game is cleared on game.over and on the
+        // return to the lobby, so a cached roster never outlives its round.
+        const seated = msg.seated ?? this.state.game?.seated;
+        if (!seated) {
+          this.reportError("game.state", new Error("game.state without a roster for a new round"));
+        }
         this.set({
           game: {
             gameId: msg.gameId,
             state: msg.state,
             you: msg.you,
-            seated: msg.seated,
+            seated: seated ?? [],
           },
         });
         break;
+      }
       case "game.over":
         this.set({ game: null });
         break;

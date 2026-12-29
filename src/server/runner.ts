@@ -92,6 +92,8 @@ export class GameRunner {
   private stopped = false;
   /** ctx.update() was called during the current host->game call. */
   private updateRequested = false;
+  /** JSON of the seated roster, frozen for the round. */
+  readonly seatedJson: string;
   /** Serialized state, valid until the game next runs mutating code. */
   private cached: Snapshot | null = null;
   private lastPub: string | null = null;
@@ -106,6 +108,7 @@ export class GameRunner {
   ) {
     this.def = def;
     this.seated = seated;
+    this.seatedJson = JSON.stringify(seated);
     this.teams = teams;
     this.settings = settings;
     this.cb = cb;

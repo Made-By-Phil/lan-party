@@ -206,8 +206,13 @@ export type ServerMsg =
       state: unknown;
       /** Private per-player overlay (players only). */
       you?: unknown;
-      /** Roster seated in this round (may be fewer than the party). */
-      seated: PlayerInfo[];
+      /**
+       * Roster seated in this round (may be fewer than the party). Frozen for
+       * the round, so sent only in a connection's first game.state of each
+       * round (a reconnect is a new connection and gets it again). Absent
+       * means "unchanged": keep the one already received.
+       */
+      seated?: PlayerInfo[];
       /** Host epoch-ms when sent, the same clock as the game's Date.now(). */
       serverNow: number;
     }

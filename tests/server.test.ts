@@ -249,6 +249,53 @@ describe("wire protocol v1", () => {
     for (const c of all) c.close();
   });
 
+  it("sends the seated roster once per round per connection, and again after a reconnect", async () => {
+    const isState = (m: ServerMsg) => m.type === "game.state";
+    const a = await new TestClient().connect(server.port);
+    a.send({ type: "join", token: "tok-roster-a", name: "Ana", role: "player" });
+    await a.expectMsg((m) => m.type === "joined");
+    const b = await new TestClient().connect(server.port);
+    b.send({ type: "join", token: "tok-roster-b", name: "Ben", role: "player" });
+    await b.expectMsg((m) => m.type === "joined");
+
+    a.send({ type: "lobby.admin", admin: { op: "startGame", gameId: "test/alpha" } });
+    await a.expectMsg(isState);
+    for (let i = 1; i <= 3; i++) {
+      b.send({ type: "game.action", action: { type: "click" } });
+      for (const c of [a, b]) {
+        await c.expectMsg((m) => isState(m) && (m.state as any).clicks === i);
+      }
+    }
+    for (const c of [a, b]) {
+      const states = c.msgs.filter(isState) as any[];
+      expect(states.length).toBeGreaterThanOrEqual(4);
+      expect(states[0].seated.map((p: any) => p.id).sort()).toEqual(["tok-roster-a", "tok-roster-b"]);
+      for (const s of states.slice(1)) expect(s).not.toHaveProperty("seated");
+    }
+
+    // A reconnect is a new connection: its first state carries the roster again.
+    b.close();
+    const b2 = await new TestClient().connect(server.port);
+    b2.send({ type: "join", token: "tok-roster-b", name: "Ben", role: "player" });
+    const first = (await b2.expectMsg(isState)) as any;
+    expect(first.seated.map((p: any) => p.id)).toContain("tok-roster-b");
+    b2.send({ type: "game.action", action: { type: "click" } });
+    const next = (await b2.expectMsg((m) => isState(m) && (m.state as any).clicks === 4)) as any;
+    expect(next).not.toHaveProperty("seated");
+
+    // A new round: the roster again, once.
+    a.send({ type: "lobby.admin", admin: { op: "endGame" } });
+    await a.expectMsg((m) => m.type === "game.over");
+    a.msgs = [];
+    a.send({ type: "lobby.admin", admin: { op: "startGame", gameId: "test/alpha" } });
+    const round2 = (await a.expectMsg(isState)) as any;
+    expect(round2.seated).toHaveLength(2);
+    a.send({ type: "lobby.admin", admin: { op: "endGame" } });
+    await a.expectMsg((m) => m.type === "game.over");
+    a.close();
+    b2.close();
+  });
+
   it("releases every game timer when a round ends", async () => {
     const { liveGameTimers } = await import("../src/server/sandbox.ts");
     const a = await new TestClient().connect(server.port);

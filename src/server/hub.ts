@@ -24,6 +24,22 @@ interface Conn {
   role: Role | null;
   playerId: string | null;
   debugAddr?: string;
+  /**
+   * The round whose seated roster this connection has been sent. `seated` is
+   * frozen for a round, so it rides only the first game.state of each round
+   * per connection; a reconnect is a new connection and gets it again.
+   */
+  rosterSentFor?: GameRunner;
+}
+
+/** One broadcast's game.state, serialized once and finished per connection. */
+interface GameFrame {
+  /** `{"type":"game.state","gameId":…,"serverNow":…` — no closing brace. */
+  head: string;
+  /** `,"seated":[…]`, spliced in only for a connection's first state of the round. */
+  roster: string;
+  pub: string;
+  shared?: string;
 }
 
 export interface InstallHooks {
@@ -287,6 +303,7 @@ export class Hub {
       }
       conn.role = "shared";
       conn.playerId = null;
+      conn.rosterSentFor = undefined;
       this.send(conn, { type: "joined", self: null, role: "shared", protocol: PROTOCOL_VERSION });
       this.broadcastSession();
       this.sendGameState(conn);
@@ -298,6 +315,7 @@ export class Hub {
     }
     conn.role = "player";
     conn.playerId = token;
+    conn.rosterSentFor = undefined;
     const player = this.session.connect(token, msg.name, conn.debugAddr);
     this.send(conn, { type: "joined", self: player, role: "player", protocol: PROTOCOL_VERSION });
     this.broadcastSession();
@@ -470,6 +488,8 @@ export class Hub {
     if (!runner) return;
     this.runner = null;
     runner.stop();
+    // Let the finished round go: connections only held it to know the roster was sent.
+    for (const c of this.conns) c.rosterSentFor = undefined;
     this.session.phase = "lobby";
     this.session.activeGameId = null;
     const entry = {
@@ -534,29 +554,30 @@ export class Hub {
     this.sendFrame(conn, runner, this.gameFrame(runner));
   }
 
-  private gameFrame(runner: GameRunner): { head: string; pub: string; shared?: string } {
+  private gameFrame(runner: GameRunner): GameFrame {
     const snap = runner.snapshot();
     const head =
       `{"type":"game.state","gameId":${JSON.stringify(runner.def.manifest.id)}` +
-      `,"seated":${JSON.stringify(runner.seated)},"serverNow":${Date.now()}`;
-    return { head, pub: snap.pub, shared: snap.shared };
+      `,"serverNow":${Date.now()}`;
+    return { head, roster: `,"seated":${runner.seatedJson}`, pub: snap.pub, shared: snap.shared };
   }
 
-  private sendFrame(
-    conn: Conn,
-    runner: GameRunner,
-    frame: { head: string; pub: string; shared?: string },
-  ): void {
+  private sendFrame(conn: Conn, runner: GameRunner, frame: GameFrame): void {
     if (!conn.role || conn.ws.readyState !== conn.ws.OPEN) return;
+    let head = frame.head;
+    if (conn.rosterSentFor !== runner) {
+      head += frame.roster;
+      conn.rosterSentFor = runner;
+    }
     let raw: string;
     if (conn.role === "shared") {
-      raw = `${frame.head},"state":${frame.shared ?? frame.pub}}`;
+      raw = `${head},"state":${frame.shared ?? frame.pub}}`;
     } else if (conn.playerId && runner.isSeated(conn.playerId)) {
       const you = runner.playerState(conn.playerId);
-      raw = `${frame.head},"state":${frame.pub}${you === undefined ? "" : `,"you":${you}`}}`;
+      raw = `${head},"state":${frame.pub}${you === undefined ? "" : `,"you":${you}`}}`;
     } else {
       // Not seated this round: public state only (the shell shows a wait screen).
-      raw = `${frame.head},"state":${frame.pub}}`;
+      raw = `${head},"state":${frame.pub}}`;
     }
     conn.ws.send(raw);
   }
