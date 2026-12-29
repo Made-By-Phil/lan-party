@@ -18,10 +18,11 @@ Optionally one browser is the **shared visual** — the TV in the room.
 - **The host is authoritative.** Your `server.ts` owns all game state. Clients only
   send actions and render state snapshots. Never trust an action payload: validate
   everything (type, range, whose turn, phase).
-- **State flows one way.** After every action and every tick, the host automatically
-  re-serializes your state and broadcasts it to all clients. You never "send" anything
-  from the server except by mutating your state (and calling `ctx.update()` for
-  timer-driven changes).
+- **State flows one way.** The host automatically re-serializes your state and
+  broadcasts it to all clients: in an event-driven game (`tickRate: 0`) after every
+  action, in a real-time game (`tickRate > 0`) once per tick, carrying every action
+  and timer change since the last tick. You never "send" anything from the server
+  except by mutating your state (and calling `ctx.update()` for timer-driven changes).
 - **Full snapshots, no diffing.** State must be JSON-serializable and reasonably
   compact (it's re-sent on every change; for real-time games at `tickRate` Hz).
 
@@ -121,10 +122,13 @@ export default function createGame(ctx: GameContext): GameServer {
       //   if (typeof action !== "object" || action === null) return;
       //   const a = action as { type?: unknown; ... };
       //   if (a.type === "hit" && itIsTheirTurn(playerId)) { ... }
-      // Host rebroadcasts automatically after this returns.
+      // Host rebroadcasts automatically: right after this returns when
+      // tickRate is 0, with the next tick when tickRate > 0.
     },
     tick(dtMs) {
-      // Only called if manifest.tickRate > 0. dtMs = real elapsed ms.
+      // Only called if manifest.tickRate > 0, on a fixed schedule
+      // (start + n × interval). dtMs = real elapsed ms since the last tick:
+      // usually the interval, more after the host stalled.
       // Host rebroadcasts automatically after this returns.
     },
     onPlayerDisconnect(playerId) { /* optional — see "never stall" below */ },
@@ -144,7 +148,7 @@ export default function createGame(ctx: GameContext): GameServer {
 | `players: PlayerInfo[]` | seated roster, frozen at start. `PlayerInfo = { id, name, teamId }` (`teamId` is `null` — not absent — when the player has no team) |
 | `teams: TeamInfo[]` | teams with seated members (`{ id, name, color }`); `[]` when teamless |
 | `settings: GameSettings` | values for the knobs your `game.json` declares, already validated and clamped — every declared key is present. See [Settings](#settings) |
-| `update()` | ask the host to rebroadcast **now**. Only needed after timer-driven mutations — actions and ticks rebroadcast automatically |
+| `update()` | ask the host to rebroadcast. Only needed after timer-driven mutations — actions and ticks rebroadcast automatically. In a real-time game (`tickRate > 0`) the broadcast goes out with the next tick |
 | `end(results)` | finish the round: `{ pointsByPlayer: Record<playerId, number>, summary?: string }`. Points are added to the party's cross-game ledger. Calling it twice is safe (second is ignored); after it, your instance is discarded |
 | `seed: number` | the seed behind `Math.random()` this round. The host prints it at round start; `lan-party validate --seed <n>` replays with it |
 | `pace: number` | multiplier for **spectacle pauses** (reveals, results screens): `1` at a party, small in test harnesses. Write `setTimeout(next, 5000 * ctx.pace)`. Never apply it to a clock a player races against |
@@ -601,7 +605,15 @@ SDK v1 (engine `1.0.0`) runs game servers in the sandbox above. For a 0.x game:
 3. Remove any other `process`, `require`, `Buffer` or `node:*` use.
 4. On clients, replace `Date.now()` in countdowns with `game.now()`.
 5. Optionally delete timer bookkeeping that existed only so `dispose()` could clear it.
-6. Run `lan-party validate <dir>`.
+6. Real-time games (`tickRate > 0`): the host no longer broadcasts after every action,
+   timer or `ctx.update()`; it sends one broadcast per tick. An action's effect now
+   reaches clients up to one tick interval later (33 ms at 30 Hz). This could not be
+   avoided: at 30 Hz with a few players pressing keys, per-action broadcasts were
+   ~125 state messages a second to every device, four times the tick rate. Nothing to
+   change in code unless a client relied on seeing each action as its own message.
+   Ticks are also scheduled against absolute times now, so a 60 Hz game really gets
+   60 ticks a second (it got ~55) and `dtMs` stays close to the interval.
+7. Run `lan-party validate <dir>`.
 
 The step-by-step checklist used for the official games is in
 [migrating-to-v1.md](migrating-to-v1.md).

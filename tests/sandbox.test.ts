@@ -318,6 +318,122 @@ describe("host-backed globals", () => {
   });
 });
 
+describe("broadcast cadence", () => {
+  const COUNTER = wrap(`let n = 0; let ticks = 0;
+    setInterval(() => { n += 100; }, 40);
+    return {
+      onAction(_id: string, a: any) { if (a?.type === "add") n++; if (a?.type === "update") ctx.update(); },
+      tick() { ticks++; },
+      getPublicState() { return { n, ticks }; },
+    };`);
+
+  it("event-driven games broadcast after every accepted action", async () => {
+    const r = await round(COUNTER);
+    const b = r.broadcasts;
+    for (let i = 0; i < 5; i++) r.runner.onAction("p1", { type: "add" });
+    expect(r.broadcasts - b).toBe(5);
+  });
+
+  it("real-time games send actions, ctx.update() and timers with the next tick: one broadcast per tick", async () => {
+    const r = await round(COUNTER, { tickRate: 10 });
+    const b = r.broadcasts;
+    for (let i = 0; i < 5; i++) r.runner.onAction("p1", { type: "add" });
+    r.runner.onAction("p2", { type: "update" });
+    r.clock.advance(50); // a timer callback at 40, no tick yet
+    expect(r.broadcasts - b).toBe(0);
+    expect(r.runner.pendingBroadcast).toBe(true);
+    r.clock.advance(50); // another timer at 80, then the tick at 100
+    expect(r.broadcasts - b).toBe(1);
+    expect(r.runner.pendingBroadcast).toBe(false);
+    expect(r.state()).toEqual({ n: 205, ticks: 1 });
+    r.clock.advance(900);
+    expect(r.broadcasts - b).toBe(10);
+  });
+
+  it("actions from unseated players do not mark state dirty", async () => {
+    const r = await round(COUNTER, { tickRate: 10 });
+    r.runner.onAction("stranger", { type: "add" });
+    expect(r.runner.pendingBroadcast).toBe(false);
+  });
+});
+
+describe("tick schedule", () => {
+  const DTS = wrap(`const dts: number[] = []; const at: number[] = [];
+    return { onAction() {}, tick(dt: number) { dts.push(dt); at.push(performance.now()); },
+             getPublicState() { return { dts, at }; } };`);
+
+  it("ticks on the fake clock at exactly the declared rate, with dt = the interval", async () => {
+    const r = await round(DTS, { tickRate: 60 });
+    for (let i = 0; i < 60; i++) r.clock.advance(1000 / 60);
+    const { dts } = r.state();
+    expect(dts).toHaveLength(60);
+    // Within the fake clock's float precision (it runs on epoch milliseconds).
+    for (const dt of dts) expect(dt).toBeCloseTo(1000 / 60, 3);
+    expect(r.runner.tickStats).toEqual({ run: 60, skipped: 0 });
+  });
+
+  it("does not drift when the clock moves in uneven steps", async () => {
+    const r = await round(DTS, { tickRate: 30 });
+    let total = 0;
+    for (let i = 0; i < 100; i++) {
+      const step = i % 3 === 0 ? 7 : 13;
+      total += step;
+      r.clock.advance(step);
+    }
+    // Every tick due by now, at 33.3 ms intervals, and on its grid point.
+    expect(total).toBe(1096);
+    const { at } = r.state() as { at: number[] };
+    expect(at.length).toBe(Math.floor(total / (1000 / 30)));
+    at.forEach((t, i) => expect(t).toBeCloseTo((i + 1) * (1000 / 30), 3));
+  });
+
+  it("skips a long stall instead of bursting, and counts the dropped ticks", async () => {
+    const r = await round(DTS, { tickRate: 10 });
+    r.clock.advance(300); // ticks at 100, 200, 300
+    expect(r.runner.tickStats).toEqual({ run: 3, skipped: 0 });
+
+    // The fake clock fires every timer on the way during advance(), so emulate
+    // a stalled event loop by moving its time without running timers.
+    (r.clock as unknown as { t: number }).t += 2050; // now 2350 ms: ticks 4..23 overdue
+    r.clock.advance(0);
+    // One tick stands for the whole stall, not a burst of twenty.
+    expect(r.runner.tickStats).toEqual({ run: 4, skipped: 19 });
+    expect(r.state().dts[3]).toBeCloseTo(2350 - 300, 3); // its dt covers the gap
+    r.clock.advance(100); // back on the grid: next tick at 2400
+    expect(r.runner.tickStats).toEqual({ run: 5, skipped: 19 });
+    expect(r.state().at[4]).toBeCloseTo(2400, 3);
+  });
+
+  it("keeps time on the real clock: a 60 Hz game gets 58-61 ticks in its first second", async () => {
+    const r = await round(DTS, { tickRate: 60, scheduler: realScheduler as unknown as FakeScheduler });
+    await new Promise((res) => setTimeout(res, 1150));
+    r.runner.stop();
+    const { at, dts } = r.state() as { at: number[]; dts: number[] };
+    // Counted by the host clock each tick saw, not by when this test woke up,
+    // so a late test timer cannot inflate the count.
+    const inFirstSecond = at.filter((t) => t <= 1000).length;
+    expect(inFirstSecond).toBeGreaterThanOrEqual(58);
+    expect(inFirstSecond).toBeLessThanOrEqual(61);
+    // The rate is where re-arming relative to "now" shows: every tick's
+    // lateness adds up (about 17 ms per tick on a quiet Mac). Anchored to
+    // start + n × interval, lateness does not accumulate. A least-squares
+    // slope of tick time against tick number shrugs off one late tick.
+    const n = at.length;
+    const mi = (n - 1) / 2;
+    const mt = at.reduce((a, b) => a + b, 0) / n;
+    let num = 0;
+    let den = 0;
+    at.forEach((t, i) => {
+      num += (i - mi) * (t - mt);
+      den += (i - mi) ** 2;
+    });
+    const interval = num / den;
+    expect(interval).toBeGreaterThan(16.4);
+    expect(interval).toBeLessThan(16.85);
+    expect(dts.length).toBe(at.length);
+  });
+});
+
 describe("release (M2)", () => {
   const TIMERS = wrap(`setInterval(() => {}, 10); setTimeout(() => {}, 60_000);
                        return { onAction(_id: string, a: any) { if (a?.type === "end") ctx.end({ pointsByPlayer: {} }); },

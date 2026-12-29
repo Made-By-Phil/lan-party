@@ -130,6 +130,13 @@ scale spectacle pauses. That read now fails the build.
   `ctx.settings` or `ctx.players` and expected the host to see it (it never did).
 - **`ctx.update()` inside `onAction` no longer broadcasts mid-call.** The host
   broadcasts once after the call returns, as it always did after actions.
+- **Real-time games (`tickRate > 0`) broadcast once per tick, not after every action.**
+  Actions, timer callbacks and `ctx.update()` mark state dirty; the next tick sends it.
+  An action's effect reaches clients up to one tick interval later. Event-driven games
+  (`tickRate: 0`) still broadcast after every action (decision 84).
+- **Ticks keep time.** Tick *n* is due at round start + *n* × interval, so a 60 Hz game
+  gets 60 ticks a second instead of ~55, and `dtMs` is the real elapsed time. After a
+  stall of more than 3 intervals the backlog is skipped, not replayed (decision 85).
 - **`getPublicState()` is called once per broadcast** (it used to be called once per
   connection). A getter with side effects (counters, lazy init) now runs fewer times.
 - **Time is frozen within one call.** Code that loops "until `Date.now()` passes X"

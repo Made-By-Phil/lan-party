@@ -61,8 +61,9 @@ export interface GameContext {
   /** Teams in play (empty when the round is teamless). */
   teams: TeamInfo[];
   /**
-   * Ask the host to rebroadcast state now. Needed only for timer-driven
+   * Ask the host to rebroadcast state. Needed only for timer-driven
    * changes — after onAction and tick the host rebroadcasts automatically.
+   * With tickRate > 0 the broadcast goes out with the next tick.
    */
   update(): void;
   /** Finish the round. The instance is discarded afterwards. */
@@ -97,7 +98,10 @@ export interface GameStorage {
 export interface GameServer {
   /** Payloads arrive exactly as the client sent them — validate everything. */
   onAction(playerId: string, action: any): void;
-  /** Called at manifest.tickRate when > 0. */
+  /**
+   * Called at manifest.tickRate when > 0, on a fixed schedule. dtMs is the
+   * real time since the last tick: about 1000 / tickRate, more after a stall.
+   */
   tick?(dtMs: number): void;
   onPlayerDisconnect?(playerId: string): void;
   onPlayerReconnect?(playerId: string): void;

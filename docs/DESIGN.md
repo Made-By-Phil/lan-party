@@ -204,8 +204,9 @@ export default function createGame(ctx: GameContext): GameServer {
 `GameContext` provides:
 - `players: PlayerInfo[]` — the seated roster (id, name, teamId) frozen at start.
 - `teams: TeamInfo[]` — teams in play (empty when teamless).
-- `update()` — ask the host to rebroadcast state now (for timer-driven changes;
-  after `onAction` and `tick` the host rebroadcasts automatically).
+- `update()` — ask the host to rebroadcast state (for timer-driven changes; after
+  `onAction` and `tick` the host rebroadcasts automatically). With `tickRate > 0` the
+  broadcast goes out with the next tick (see [Broadcast cadence](#websocket-protocol-shell--host)).
 - `end(results)` — finish the game: `{ pointsByPlayer: Record<playerId, number>,
   summary?: string }`. The lobby adds points into the party ledger and returns everyone
   to the lobby. Guideline: award on a ~0–100 scale per round so games feel comparable.
@@ -242,7 +243,16 @@ JavaScript's own built-ins plus a few standard globals wired to the host
   the tick loop, are cancelled on every end path (natural end, admin force-end, host
   shutdown, the round ending after a hot reload) **before** `dispose()` is called, and
   anything `dispose()` arms is cancelled too. After a timer callback the host
-  broadcasts if the game called `ctx.update()` or its public state changed.
+  broadcasts if the game called `ctx.update()` or its public state changed (in a
+  real-time game, with the next tick).
+- **Ticks keep time.** With `tickRate > 0`, tick *n* is armed for round start + *n* ×
+  interval, not "interval after the last one", so timer lateness does not accumulate
+  (a re-armed 60 Hz loop really ran at ~55 Hz). `tick(dtMs)` gets the real elapsed
+  time since the previous tick. If the loop falls more than 3 intervals behind
+  (`MAX_TICK_LAG`), the tick that runs stands for the whole gap and the backlog is
+  dropped rather than fired in a burst; the runner counts ticks run and skipped
+  (`GameRunner.tickStats`) for the PRD-2 probe. On `validate`'s fake clock the
+  schedule is exact.
 - **Absent:** `process`, `require`, `module`, `Buffer`, `global`, `fetch`,
   `WebSocket`, `XMLHttpRequest`, `setImmediate` and the like. A static reference
   fails the build with the global's name; a computed one throws an error naming it.
@@ -297,6 +307,16 @@ serverNow}`, `game.over {results}`, `reload`, `registry.*`, `error {message, cod
   `getSharedState()`) once, serializes each once, and splices the per-player `you` in
   per connection. "Public state is read once per broadcast" is a contract guarantee
   that games may rely on and any future host must keep.
+- **Broadcast cadence.** Event-driven games (`tickRate: 0`) broadcast immediately
+  after every accepted action, `onPlayer*` call, `ctx.update()`, or timer that visibly
+  changed public state. Real-time games (`tickRate > 0`) broadcast **once per tick**:
+  actions, `ctx.update()` and timer callbacks only mark state dirty, and the next tick's
+  broadcast carries it. The trade-off is latency: an action's effect reaches clients up
+  to one tick interval later (17 ms at 60 Hz, 50 ms at 20 Hz), in exchange for a
+  message rate that is bounded by `tickRate` instead of by how fast players press keys
+  (a 30 Hz game was sending ~125 state messages a second per client). The round's first
+  state, and the state sent to a connection that joins mid-round, still go out
+  immediately.
 
 The shell handles reconnection with exponential backoff and re-`join`s with its stored
 token.

@@ -5,8 +5,19 @@ import { GameSandbox, randomSeed } from "./sandbox.ts";
 import { realScheduler, type Scheduler } from "./scheduler.ts";
 import type { GameStorage } from "./storage.ts";
 
+/**
+ * How many tick intervals the loop may fall behind before it stops trying to
+ * catch up. Up to this many overdue ticks run back to back (keeping the
+ * average rate); beyond it the backlog is dropped and counted.
+ */
+export const MAX_TICK_LAG = 3;
+
 export interface RunnerCallbacks {
-  /** Rebroadcast game state to all connected clients. */
+  /**
+   * Rebroadcast game state to all connected clients. Event-driven games
+   * (tickRate 0) call this after every accepted action and visible change;
+   * real-time games call it once per tick.
+   */
   broadcast(): void;
   /** The round finished (game called ctx.end, or admin force-ended it). */
   onEnd(results: GameResults): void;
@@ -66,7 +77,18 @@ export class GameRunner {
   private sandbox: GameSandbox | null = null;
   private tickHandle: unknown = null;
   private tickMs = 0;
+  /** Monotonic time the tick schedule is anchored to: tick n is due at start + n × interval. */
+  private tickStart = 0;
+  /** Index of the next tick due. */
+  private tickIndex = 0;
   private lastTick = 0;
+  private ticksRun = 0;
+  private ticksSkipped = 0;
+  /**
+   * Real-time games only: state changed since the last broadcast, which the
+   * next tick will send. Set by accepted actions, ctx.update() and timers.
+   */
+  private dirty = false;
   private stopped = false;
   /** ctx.update() was called during the current host->game call. */
   private updateRequested = false;
@@ -137,26 +159,65 @@ export class GameRunner {
     const hz = this.def.manifest.tickRate;
     if (hz > 0 && !this.ended) {
       this.tickMs = 1000 / hz;
-      this.lastTick = this.scheduler.monotonic();
+      this.tickStart = this.lastTick = this.scheduler.monotonic();
+      this.tickIndex = 1;
       this.armTick();
     }
   }
 
+  /** A real-time game: broadcasts ride the tick loop instead of following every event. */
+  get realtime(): boolean {
+    return this.tickMs > 0;
+  }
+
+  /**
+   * Tick counters for the load probe (PRD-2): ticks run, and ticks dropped
+   * because the host fell more than MAX_TICK_LAG intervals behind.
+   */
+  get tickStats(): { run: number; skipped: number } {
+    return { run: this.ticksRun, skipped: this.ticksSkipped };
+  }
+
+  /**
+   * Arm the next tick against its absolute due time, start + n × interval.
+   * Re-arming relative to "now" lets every timer's lateness pile up: a 60 Hz
+   * setInterval really ran at about 55 Hz. Anchored, a late tick only makes
+   * the next delay shorter.
+   */
   private armTick(): void {
+    const due = this.tickStart + this.tickIndex * this.tickMs;
+    const delay = Math.max(0, due - this.scheduler.monotonic());
     this.tickHandle = this.scheduler.setTimeout(() => {
       this.tickHandle = null;
       if (this.ended) return;
-      this.armTick();
       this.tick();
-    }, this.tickMs);
+      if (this.ended) return;
+      this.tickIndex++;
+      // Fell far behind (a stalled event loop, a long GC, a laptop lid): the
+      // tick that just ran stands for the whole gap (its dt covers it), and
+      // the backlog is dropped and counted instead of fired in a burst.
+      const latest = Math.floor((this.scheduler.monotonic() - this.tickStart) / this.tickMs);
+      const overdue = latest - this.tickIndex + 1;
+      if (overdue > MAX_TICK_LAG) {
+        this.ticksSkipped += overdue;
+        this.tickIndex = latest + 1;
+      }
+      this.armTick();
+    }, delay);
   }
 
   private tick(): void {
     const now = this.scheduler.monotonic();
     const dt = now - this.lastTick;
     this.lastTick = now;
+    this.ticksRun++;
     this.mutate("tick", (s) => s.tick(dt));
-    if (!this.ended) this.flush(true);
+    if (this.ended) return;
+    // Every tick broadcasts, which also sends whatever actions, timers and
+    // ctx.update() marked dirty since the last one.
+    this.updateRequested = false;
+    this.dirty = false;
+    this.cb.broadcast();
   }
 
   isSeated(playerId: string): boolean {
@@ -186,10 +247,18 @@ export class GameRunner {
   /**
    * A game timer fired. Broadcast if the game asked to (ctx.update) or if its
    * public state visibly changed — so a timer-driven phase change reaches
-   * clients even when the game forgot ctx.update().
+   * clients even when the game forgot ctx.update(). In a real-time game the
+   * next tick sends it instead.
    */
   private onTimer(id: number): void {
     if (this.ended) return;
+    if (this.realtime) {
+      // The tick broadcasts unconditionally, so no need to serialize here to
+      // see whether anything changed.
+      this.mutate("timer callback", (s) => s.fireTimer(id));
+      if (!this.ended) this.flush(true);
+      return;
+    }
     const before = this.lastPub;
     this.mutate("timer callback", (s) => s.fireTimer(id));
     if (this.ended) return;
@@ -197,11 +266,27 @@ export class GameRunner {
     if (this.snapshot().pub !== before) this.cb.broadcast();
   }
 
-  /** Broadcast if required (always after actions and ticks), and reset the request flag. */
+  /**
+   * After a host->game call: broadcast if required (always after actions; or
+   * when the game called ctx.update()), and reset the request flag.
+   *
+   * Real-time games (tickRate > 0) never broadcast here. The call marks state
+   * dirty and the next tick sends one broadcast for everything since the
+   * last: a 30 Hz game with four players pressing keys used to send ~125
+   * state messages a second to every client. The cost is latency: an
+   * action's effect reaches clients up to one tick interval later.
+   */
   private flush(always: boolean): void {
     const asked = this.updateRequested;
     this.updateRequested = false;
-    if (always || asked) this.cb.broadcast();
+    if (!always && !asked) return;
+    if (this.realtime) this.dirty = true;
+    else this.cb.broadcast();
+  }
+
+  /** State changed since the last broadcast and is waiting for the next tick (real-time games). */
+  get pendingBroadcast(): boolean {
+    return this.dirty;
   }
 
   /** Run game code that may change state. Invalidates the cached snapshot. */

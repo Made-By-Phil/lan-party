@@ -512,3 +512,32 @@ unreleased.
     "unversioned" from "0.0.0-local"); `manifestVersion()` gives the effective value,
     and that is what the lockfile records. The manifest is not represented in the WIT,
     so the WIT is unchanged. Taps will require it (PRD-4 decision 2); v1 does not.
+
+84. **Real-time games broadcast once per tick, not after every action.** This changes
+    when broadcasts happen, which a game author can observe, so it is a deliberate
+    break from 0.x. With `tickRate > 0`, an accepted action, an `onPlayer*` call,
+    `ctx.update()` and a timer callback mark state dirty, and the next tick does the one
+    broadcast (every tick broadcasts, as before). Smoke runs showed a 30 Hz game sending
+    ~125 state messages per second per client, because each action triggered its own
+    full broadcast on top of the tick's; with eight phones and a TV that is the whole
+    egress budget PRD-2 is about to set. The cost is up to one tick interval of extra
+    latency for an action's effect (33 ms at 30 Hz), which at these tick rates sits
+    under Wi-Fi jitter, and the client renders tick-paced state anyway. It could not be
+    made opt-in without a manifest field for a behaviour no game should want.
+    Event-driven games (`tickRate: 0`) keep broadcasting immediately: they have no tick
+    to wait for. A real-time timer callback no longer serializes state to see whether it
+    changed, since the tick sends regardless. No game API changed shape; `ctx.update()`
+    and the return-and-broadcast rule read the same.
+
+85. **Ticks are scheduled against absolute times.** Tick *n* is armed for
+    `start + n × interval` on the scheduler's monotonic clock, and `tick(dt)` gets the
+    real time since the previous tick. Re-arming "interval from now" let each timer's
+    lateness accumulate: a 60 Hz game ticked at ~55 Hz (18 ms p50). Anchored, a late
+    tick just shortens the next delay. Up to `MAX_TICK_LAG` (3) overdue ticks run back
+    to back, which keeps the average rate after a hiccup; beyond that the tick that runs
+    stands for the gap (its `dt` covers it) and the backlog is dropped, because a burst
+    of twenty catch-up ticks with tiny `dt` is worse for players than one large step.
+    Ticks run and skipped are counted (`GameRunner.tickStats`) for the PRD-2 probe to
+    report. Nothing new is needed for the fake clock: it fires timers at their due time,
+    so `validate`'s schedule is exact and still deterministic.
+
