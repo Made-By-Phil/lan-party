@@ -150,6 +150,7 @@ function validateManifest(raw: any, folder: string): GameManifest {
     engine,
     settings: validateSettingSpecs(raw.settings),
   };
+  if (raw.version !== undefined) manifest.version = validateVersion(raw.version);
   // Reserved for later PRDs. Checked when present so a typo fails now rather
   // than on the host that starts reading them; otherwise ignored by v1.
   if (raw.runtime !== undefined) manifest.runtime = validateRuntime(raw.runtime);
@@ -158,6 +159,21 @@ function validateManifest(raw: any, folder: string): GameManifest {
   // Any other top-level field is ignored: unknown fields are how a newer game
   // stays loadable on an older 1.x host.
   return manifest;
+}
+
+/** MAJOR.MINOR.PATCH, no leading zeros, with an optional semver prerelease. No build metadata. */
+const NUM = "(?:0|[1-9]\\d*)";
+const PRE_ID = "(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)";
+const SEMVER = new RegExp(`^${NUM}\\.${NUM}\\.${NUM}(?:-${PRE_ID}(?:\\.${PRE_ID})*)?$`);
+
+function validateVersion(v: unknown): string {
+  if (typeof v !== "string" || !SEMVER.test(v)) {
+    const shown = typeof v === "string" ? `"${v}"` : JSON.stringify(v);
+    throw new Error(
+      `"version" must be a semver string like "1.2.0" or "1.2.0-beta.1" (MAJOR.MINOR.PATCH, optional prerelease) — got ${shown}`,
+    );
+  }
+  return v;
 }
 
 function validateRuntime(v: unknown): "js" | "wasm" {

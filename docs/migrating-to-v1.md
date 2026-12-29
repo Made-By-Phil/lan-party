@@ -30,6 +30,8 @@ Run these from the game's folder (`games/<name>/`).
 ### 1. Manifest
 
 - [ ] In `game.json`, set `"engine": "^1.0.0"`. Every game needs this.
+- [ ] Optionally add `"version": "1.0.0"` (semver). Without it the game counts as
+      `0.0.0-local`; a tap will require it later.
 - [ ] Do **not** add `runtime`, `publisher` or `license` unless asked: they are
       reserved, schema-checked when present, and unused by a 1.x host.
 

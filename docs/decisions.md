@@ -496,3 +496,19 @@ the PRD left open.
     loader Node rejects any dynamic import from a vm script, so nothing outside the
     bundle loads; a custom message would need `--experimental-vm-modules`. Static
     imports, the only kind esbuild can see, get the named build error.
+
+## Pre-release changes to the v1 manifest and wire protocol (2026-12-29)
+
+Four changes found by smoke runs and by PRD-2/PRD-4 drafting. Each touches the manifest
+or the wire, so each lands before v1 ships; the protocol stays at 1 because v1 is
+unreleased.
+
+83. **`game.json` has an optional `version`, semver, checked when present.**
+    `MAJOR.MINOR.PATCH` with an optional prerelease, the semver.org grammar (no leading
+    zeros, no `v` prefix). Build metadata (`+…`) is refused: it carries no precedence,
+    so two "different" versions could sort equal in a tap index. Absent means
+    `0.0.0-local`, a prerelease of 0.0.0 that sorts below any real release. The manifest
+    keeps the field as declared (absent stays absent, so a tap check can tell
+    "unversioned" from "0.0.0-local"); `manifestVersion()` gives the effective value,
+    and that is what the lockfile records. The manifest is not represented in the WIT,
+    so the WIT is unchanged. Taps will require it (PRD-4 decision 2); v1 does not.

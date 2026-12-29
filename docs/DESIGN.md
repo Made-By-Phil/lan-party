@@ -154,12 +154,17 @@ games/my-game/
   "teams": "none",            // "none" | "optional" | "required"
   "tickRate": 0,              // Hz; 0 = event-driven (turn-based), >0 = host calls tick()
   "displayMode": "device",    // see below
-  "engine": "^1.0.0"          // required: SDK contract range
+  "engine": "^1.0.0",         // required: SDK contract range
+  "version": "1.0.0"          // optional: the game's own semver
 }
 ```
 
 - `engine` is **required** since v1. A host refuses a game whose range excludes its
   `ENGINE_VERSION` (a 1.x host refuses `^0.x`: there is no legacy mode).
+- `version` is optional: semver `MAJOR.MINOR.PATCH` with an optional prerelease,
+  schema-checked when present (a malformed value fails `validate` and install). Absent
+  means `0.0.0-local`. The install lockfile (`.lan-party/installed.json`) records the
+  effective version. Taps will require it (PRD-4); a 1.x host does not.
 - Reserved fields, schema-checked when present and otherwise ignored by a 1.x host:
   `runtime: "js" | "wasm"` (a 1.x host runs `"js"` only), `publisher: { name, url? }`,
   `license: { kind: "free" } | { kind: "paid", sku }`.

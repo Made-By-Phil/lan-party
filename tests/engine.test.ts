@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { ENGINE_VERSION, satisfiesEngine } from "../src/engine.ts";
+import { manifestVersion } from "../src/shared/types.ts";
 import { loadGameDef } from "../src/server/games.ts";
 import { packageRoot } from "../src/server/paths.ts";
 
@@ -81,6 +82,24 @@ describe("manifest v1", () => {
     expect(() => load({ publisher: { name: "Phil", url: "ftp://x" } })).toThrow(/publisher\.url/);
     expect(() => load({ license: { kind: "paid" } })).toThrow(/"license" must be/);
     expect(() => load({ license: "MIT" })).toThrow(/"license" must be/);
+  });
+
+  it("accepts a semver version, and treats an absent one as 0.0.0-local", () => {
+    for (const v of ["0.1.0", "1.2.3", "10.20.30", "2.0.0-beta.1", "1.0.0-rc-1", "1.0.0-0.3.7"]) {
+      expect(load({ version: v }).version).toBe(v);
+    }
+    const bare = load({});
+    expect(bare.version).toBeUndefined();
+    expect(manifestVersion(bare)).toBe("0.0.0-local");
+    expect(manifestVersion(load({ version: "1.4.0" }))).toBe("1.4.0");
+  });
+
+  it("refuses a version that is not semver, saying what it wants", () => {
+    for (const v of ["1", "1.2", "v1.2.3", "01.2.3", "1.2.3-", "1.2.3+build.5", "1.2.3-beta..1", "1.2.3-01", " 1.2.3", ""]) {
+      expect(() => load({ version: v }), v).toThrow(/"version" must be a semver string like "1\.2\.0"/);
+    }
+    expect(() => load({ version: 1 })).toThrow(/got 1$/);
+    expect(() => load({ version: null })).toThrow(/got null$/);
   });
 
   it("ignores unknown top-level fields", () => {

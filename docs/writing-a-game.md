@@ -56,6 +56,7 @@ The real file must be strict JSON (the comments below are annotation only):
   "tickRate": 0,           // 0 = event-driven; N>0 = host calls tick() N times/sec (max 60)
   "displayMode": "device", // "device" | "shared-arena" | "adaptive"
   "engine": "^1.0.0",      // required: which SDK versions this game works with
+  "version": "1.0.0",      // optional: this game's own version (semver)
   "settings": []           // optional knobs the party sets before a round
 }
 ```
@@ -71,6 +72,11 @@ The real file must be strict JSON (the comments below are annotation only):
   update rather than a mystery crash. Standard npm range syntax (`^1.0.0`, `~1.2.0`,
   `>=1.0.0`, `1.x`, `*`). A 1.x host refuses `^0.x` games: there is no legacy mode
   (see [Migrating from 0.x](#migrating-from-0x)).
+- `version` — optional. Your game's own version, semver `MAJOR.MINOR.PATCH` with an
+  optional prerelease (`"1.2.0"`, `"2.0.0-beta.1"`; no leading `v`, no `+build`). A
+  malformed value fails `validate`. Leave it out and the game counts as
+  `0.0.0-local`. The install lockfile records it, and publishing to a tap will
+  require it (PRD-4).
 - Reserved fields, checked when present and otherwise ignored for now:
   `"runtime": "js"` (the default; `"wasm"` needs a newer host),
   `"publisher": { "name": "…", "url": "https://…" }`, and

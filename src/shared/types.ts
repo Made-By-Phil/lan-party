@@ -119,6 +119,12 @@ export interface GameManifest {
   /** Knobs the party can set before a round. Rendered generically by the shell. */
   settings?: SettingSpec[];
   /**
+   * The game's own version, semver `MAJOR.MINOR.PATCH` with an optional
+   * prerelease (`1.2.0`, `2.0.0-beta.1`). Optional; absent means
+   * `0.0.0-local` (see `manifestVersion`). Taps will require it (PRD-4).
+   */
+  version?: string;
+  /**
    * Reserved (PRD-3). How the server runs. Default "js". Validated when
    * present; a 1.x host runs "js" only.
    */
@@ -128,6 +134,12 @@ export interface GameManifest {
   /** Reserved (PRD-7). Validated when present, otherwise unused by a 1.x host. */
   license?: GameLicense;
 }
+
+/** The effective version of a game whose game.json declares none. */
+export const LOCAL_VERSION = "0.0.0-local";
+
+/** A manifest's declared version, or `0.0.0-local` when it has none. */
+export const manifestVersion = (m: Pick<GameManifest, "version">): string => m.version ?? LOCAL_VERSION;
 
 export interface GamePublisher {
   name: string;

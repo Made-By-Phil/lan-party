@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveSettings } from "../shared/settings.ts";
-import type { GameManifest } from "../shared/types.ts";
+import { manifestVersion, type GameManifest } from "../shared/types.ts";
 import { buildGames, loadGameDef, type GameDef } from "../server/games.ts";
 import { randomSeed } from "../server/sandbox.ts";
 import { typecheckGame } from "../server/typecheck.ts";
@@ -63,6 +63,8 @@ export interface LockEntry {
   sha256?: string;
   dir: string;
   engine?: string;
+  /** The game's version from game.json, or `0.0.0-local` when it declares none. */
+  version?: string;
   installedAt: string;
 }
 
@@ -358,6 +360,7 @@ export async function installGame(
       sha256,
       dir: folder,
       engine: manifest.engine,
+      version: manifestVersion(manifest),
       installedAt: new Date().toISOString(),
     };
     writeLockfile(opts.dataDir, lock);

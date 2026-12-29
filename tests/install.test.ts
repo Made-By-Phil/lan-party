@@ -128,7 +128,29 @@ describe("installGame", () => {
     expect(existsSync(join(p.gamesDir, "ana__quiz", "game.json"))).toBe(true);
 
     const lock = readLockfile(p.dataDir);
-    expect(lock.games["ana/quiz"]).toMatchObject({ dir: "ana__quiz", engine: "^1.0.0" });
+    expect(lock.games["ana/quiz"]).toMatchObject({
+      dir: "ana__quiz",
+      engine: "^1.0.0",
+      version: "0.0.0-local",
+    });
+  });
+
+  it("records the manifest version in the lockfile", async () => {
+    const dir = makeGame("ana/versioned");
+    const m = JSON.parse(readFileSync(join(dir, "game.json"), "utf8"));
+    m.version = "1.3.0-beta.2";
+    writeFileSync(join(dir, "game.json"), JSON.stringify(m));
+    const p = party();
+    await installGame(dir, p);
+    expect(readLockfile(p.dataDir).games["ana/versioned"]?.version).toBe("1.3.0-beta.2");
+  });
+
+  it("refuses a game with a malformed version", async () => {
+    const dir = makeGame("ana/badver");
+    const m = JSON.parse(readFileSync(join(dir, "game.json"), "utf8"));
+    m.version = "1.3";
+    writeFileSync(join(dir, "game.json"), JSON.stringify(m));
+    await expect(installGame(dir, party())).rejects.toThrow(/"version" must be a semver string/);
   });
 
   it("refuses an uncurated network source without --trust", async () => {

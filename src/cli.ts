@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ENGINE_VERSION } from "./engine.ts";
+import { manifestVersion } from "./shared/types.ts";
 import {
   folderFor,
   installGame,
@@ -191,7 +192,7 @@ async function cmdValidate(args: string[]): Promise<void> {
     for (const w of report.warnings) console.warn(`! ${w}`);
     const { name, id } = report.def.manifest;
     const how = args.includes("--skip-smoke") ? "" : ` (seed ${report.seed})`;
-    console.log(`✓ ${name} (${id}) builds and runs${how}`);
+    console.log(`✓ ${name} (${id} ${manifestVersion(report.def.manifest)}) builds and runs${how}`);
   } catch (err) {
     die(`${dir}\n\n${err instanceof Error ? err.message : String(err)}`);
   }
